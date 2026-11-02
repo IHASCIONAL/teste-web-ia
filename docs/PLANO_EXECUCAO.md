@@ -13,8 +13,8 @@ simultâneos, sem consultas desnecessárias ao banco nem chamadas desnecessária
 
 ## Guia para o próximo agente (leia primeiro)
 
-**Próximo passo:** confirmar a F0 (MCP da Vercel autenticado: chamar `search_vercel_documentation` e `list_teams`)
-e seguir para a F1. Não pule fases sem combinar com o usuário. Ele conversa em português; responda em português.
+**Próximo passo:** F2 (snapshot versionado). Antes, confirmar com o usuário se a chave da Anthropic já foi rotacionada (F1).
+O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Não pule fases sem combinar com o usuário. Ele conversa em português; responda em português.
 
 ### Mapa do código
 | Arquivo | O que faz |
@@ -69,7 +69,7 @@ e seguir para a F1. Não pule fases sem combinar com o usuário. Ele conversa em
   - `resumo_painel`: os mesmos números do painel;
   - `executar_sql`: consultas numa cópia DuckDB somente-leitura, sem acesso a arquivos ou rede.
 - [x] Chat lateral com streaming, passos de consulta visíveis e filtros da tela como contexto.
-- [ ] **Agente ainda não commitado** (`dashboard/agente.py`, `dashboard/static/js/agente.js`, ajustes de HTML/CSS).
+- [x] Agente commitado em `3ff04e6` (branch `feat/agente-ia`) (`dashboard/agente.py`, `dashboard/static/js/agente.js`, ajustes de HTML/CSS).
 
 ### Estado atual que não escala (e o que resolve)
 
@@ -107,8 +107,8 @@ Vincular o projeto, configurar variáveis de ambiente e fazer o deploy ficam na 
       `npx plugins add vercel/vercel-plugin --target claude-code`). Exige reiniciar o Claude Code para carregar.
 - [x] **MCP:** registrado pelo próprio plugin como `plugin:vercel:vercel` → `https://mcp.vercel.com`.
       Não adicionar outra rota (o guia pede uma só por cliente).
-- [ ] **Autenticar o MCP:** `/mcp` → `plugin:vercel:vercel` → autenticar (o usuário completa o OAuth). ⏳ aguardando usuário
-- [ ] **Verificar:** chamar `search_vercel_documentation` e `list_teams` (somente leitura).
+- [x] **Autenticar o MCP:** feito pelo usuário em 02/11/2026.
+- [x] **Verificar:** `list_teams` → `ihascionals-projects` (`team_v7W0bcH4EWPEWAWQthHbFr09`); `search_vercel_documentation` responde.
 - [ ] Manter confirmação humana para qualquer ação do MCP que altere algo.
 - [ ] **Não** vincular projeto nesta fase (o guia pede para vincular só quando for necessário, na F6).
 
@@ -116,10 +116,10 @@ Vincular o projeto, configurar variáveis de ambiente e fazer o deploy ficam na 
 
 ## F1 — Commit do agente e higiene
 
-- [ ] Commit do agente de IA (arquivos listados em *Onde estamos*).
+- [x] Commit do agente de IA: `3ff04e6` na branch `feat/agente-ia`.
 - [ ] **Rotacionar a `ANTHROPIC_API_KEY`**: a atual foi exposta em texto puro na conversa.
       Gerar nova chave no Console da Anthropic, revogar a antiga e atualizar o `.env`.
-- [ ] Criar `.vercelignore` com `.env`, `.venv/`, `__pycache__/`, `.claude/` para nada disso subir no deploy.
+- [x] Criar `.vercelignore` com `.env`, `.venv/`, `__pycache__/`, `.claude/` para nada disso subir no deploy.
 
 ---
 
@@ -267,7 +267,7 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 
 | # | Pendência | Por quê |
 |---|---|---|
-| 1 | Login na Vercel e OAuth do MCP (F0) | Só o dono da conta pode autenticar |
+| 1 | ~~Login na Vercel e OAuth do MCP (F0)~~ ✅ 02/11 | Só o dono da conta pode autenticar |
 | 2 | Rotacionar a chave da Anthropic (F1) | A atual foi exposta na conversa |
 | 3 | **Aprovar as migrations no Supabase** (F4, F5) | Na sessão de 02/11, a criação de papel/tabelas foi bloqueada pela proteção do modo automático. Liberar `mcp__supabase__apply_migration` ou aprovar caso a caso |
 | 4 | Escolher Postgres ou Redis para as conversas (F5) | Redis exige serviço extra (Upstash); Postgres já existe |
@@ -283,4 +283,5 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 | 02/11/2026 | SQL do agente roda em DuckDB local, não no Supabase | Migration de papel só-leitura foi bloqueada; DuckDB somente-leitura sem acesso externo isola o banco |
 | 02/11/2026 | Comparações do painel são ano contra ano, só com meses fechados | Sazonalidade forte (Black Friday/Natal) distorce comparação com o período anterior |
 | 02/11/2026 | Q&R guarda **números** pré-calculados para todos os recortes; **texto** da IA sob demanda | Gerar 3.600 textos por atualização desperdiça custo; números são baratos e determinísticos |
+| 02/11/2026 | Commit do agente numa branch (`feat/agente-ia`), não na `main` | Revisar antes de integrar; deploy da F6 pode usar preview da branch |
 | 02/11/2026 | Guardar pergunta + nota 0–10 + comentário, sem identificação | Necessário para medir qualidade e evoluir o catálogo; anonimizado por LGPD |
