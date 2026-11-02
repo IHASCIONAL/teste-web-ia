@@ -13,6 +13,7 @@ ao navegador via Server-Sent Events.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import uuid
@@ -24,7 +25,9 @@ from typing import Iterator
 import anthropic
 import duckdb
 
-from . import data, snapshot
+from . import catalogo, data, respostas, snapshot
+
+log = logging.getLogger(__name__)
 
 MODELO = "claude-opus-5-5"
 ESFORCO = "medium"           # chat analítico: bom equilíbrio entre profundidade e latência
@@ -250,6 +253,7 @@ def _rodar_ferramenta(nome: str, args: dict) -> tuple[str, bool, dict]:
 class Conversas:
     def __init__(self, maximo: int = 200) -> None:
         self._d: OrderedDict[str, list] = OrderedDict()
+        self._notas: dict[str, list[str]] = {}     # respostas prontas ainda não vistas pelo agente
         self._lock = threading.Lock()
         self._max = maximo
 
@@ -260,8 +264,17 @@ class Conversas:
                 self._d[cid] = []
             self._d.move_to_end(cid)
             while len(self._d) > self._max:
-                self._d.popitem(last=False)
+                velho, _ = self._d.popitem(last=False)
+                self._notas.pop(velho, None)
             return cid, self._d[cid]
+
+    def anotar(self, cid: str, nota: str) -> None:
+        with self._lock:
+            self._notas.setdefault(cid, []).append(nota)
+
+    def retirar_notas(self, cid: str) -> list[str]:
+        with self._lock:
+            return self._notas.pop(cid, [])
 
 
 CONVERSAS = Conversas()
@@ -281,11 +294,42 @@ def _sse(evento: str, payload: dict) -> str:
     return f"event: {evento}\ndata: {json.dumps(payload, ensure_ascii=False, default=_json_default)}\n\n"
 
 
-def conversar(conversa_id: str | None, mensagem: str, filtros: dict) -> Iterator[str]:
-    """Gera eventos SSE: inicio, texto, ferramenta, resultado, fim, erro."""
+def _resposta_pronta(cid: str, mensagem: str, pid: str, filtros: dict) -> Iterator[str]:
+    """Tenta responder pelo catálogo. Emite 'pronta' e devolve True, ou devolve False."""
+    try:
+        r = respostas.RESPOSTAS.obter(pid, filtros.get("periodo", "12m"),
+                                      filtros.get("regiao", "todas"), filtros.get("segmento", "todos"))
+    except KeyError:
+        return False                                  # recorte inválido: o agente lida
+    except Exception:  # noqa: BLE001 — catálogo é atalho; falha nunca impede a resposta
+        log.exception("Falha na resposta pronta %s", pid)
+        return False
+    if r is None:
+        return False
+    # o agente não vê esta troca no histórico (append-only, sem turno sintético):
+    # ela vai como contexto na próxima pergunta livre desta conversa
+    CONVERSAS.anotar(cid, f"Pergunta: {mensagem}\nResposta automática ({r['recorte']}):\n{r['texto']}")
+    yield _sse("pronta", {k: r[k] for k in ("pergunta_id", "pergunta", "recorte", "dados_ate",
+                                            "atualizado_em", "versao_dados", "texto", "fonte")})
+    return True
+
+
+def conversar(conversa_id: str | None, mensagem: str, filtros: dict,
+              pergunta_id: str | None = None, forcar_agente: bool = False) -> Iterator[str]:
+    """Gera eventos SSE: inicio, status, pronta, texto, ferramenta, resultado, fim, erro."""
     cid, historico = CONVERSAS.obter(conversa_id)
     yield _sse("inicio", {"conversa_id": cid})
 
+    if not forcar_agente:
+        pid = pergunta_id if pergunta_id in catalogo.POR_ID else catalogo.reconhecer(mensagem)
+        if pid:
+            yield _sse("status", {"texto": "Buscando resposta pronta…"})
+            if (yield from _resposta_pronta(cid, mensagem, pid, filtros)):
+                yield _sse("fim", {"conversa_id": cid})
+                return
+            yield _sse("status", {"texto": "Encaminhando ao analista…"})
+
+    notas = CONVERSAS.retirar_notas(cid)
     periodo = filtros.get("periodo", "12m")
     try:
         ini, fim = snapshot.LEITOR.manifesto()["intervalos"][periodo]
@@ -295,6 +339,9 @@ def conversar(conversa_id: str | None, mensagem: str, filtros: dict) -> Iterator
     contexto = (f"[Contexto da tela: período={periodo}{datas}, "
                 f"região={filtros.get('regiao', 'todas')}, segmento={filtros.get('segmento', 'todos')}. "
                 f"Se a pergunta não disser outro recorte, use este.]\n\n")
+    if notas:
+        contexto = ("[Respostas automáticas do painel já mostradas nesta conversa:\n\n"
+                    + "\n\n".join(notas) + "]\n\n" + contexto)
     tamanho_inicial = len(historico)
     historico.append({"role": "user", "content": contexto + mensagem})
 

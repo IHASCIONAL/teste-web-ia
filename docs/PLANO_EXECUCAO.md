@@ -13,7 +13,7 @@ simultâneos, sem consultas desnecessárias ao banco nem chamadas desnecessária
 
 ## Guia para o próximo agente (leia primeiro)
 
-**Próximo passo:** F3 (Q&R de perguntas prováveis), usando o snapshot da F2 como fonte das fichas.
+**Próximo passo:** F4 (histórico de perguntas e avaliação 0–10). Exige aprovar migrations no Supabase (pendência #3) e definir a retenção (pendência #5).
 O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Projeto Vercel já vinculado (`.vercel/`). Não pule fases sem combinar com o usuário. Ele conversa em português; responda em português.
 
 ### Mapa do código
@@ -25,7 +25,9 @@ O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Proj
 | `dashboard/snapshot.py` | Layout do snapshot, armazenamento (`ArmazemLocal` em `.snapshot/` ou `ArmazemBlob` privado) e `LEITOR`, que o app usa: ponteiro relido a cada 5 min, pacote em memória por versão, download único (coalescido) |
 | `dashboard/gerador.py` | Gera e publica uma versão: uma transação no banco → `painel.json.gz` (180 recortes) + `base.duckdb` → ponteiro por último. `se_mudou=True` compara a assinatura do banco e não publica se nada mudou |
 | `jobs/gerar_snapshot.py` | CLI do gerador: `uv run jobs/gerar_snapshot.py [--se-mudou] [--armazem local\|blob]` |
-| `dashboard/agente.py` | Agente Claude: prompt de sistema com as definições de KPI, ferramentas `executar_sql` (DuckDB sobre `base.duckdb` do snapshot) e `resumo_painel` (payload do snapshot), laço de ferramentas com streaming, conversas em memória |
+| `dashboard/catalogo.py` | 15 perguntas do catálogo (id, texto, variações, `destaque`), a função de **ficha** de cada uma (números já formatados em pt-BR; `sem_dados` quando o recorte não responde) e `reconhecer()` (nível 2) |
+| `dashboard/respostas.py` | Resposta pronta: memória → Blob (`versoes/<v>/respostas/...`) → Claude a partir da ficha; `numeros_invalidos()` recusa número fora da ficha (1 nova tentativa, depois agente); `pre_gerar()` do recorte padrão |
+| `dashboard/agente.py` | Agente Claude (antes dele, `conversar()` tenta o catálogo e emite o evento SSE `pronta`): prompt de sistema com as definições de KPI, ferramentas `executar_sql` (DuckDB sobre `base.duckdb` do snapshot) e `resumo_painel` (payload do snapshot), laço de ferramentas com streaming, conversas em memória |
 | `dashboard/static/js/charts.js` | Biblioteca de gráficos em SVG puro (specs da skill dataviz) |
 | `dashboard/static/js/dashboard.js` | Filtros, KPIs, insights, gráficos; expõe `window.painelFiltros()` para o agente |
 | `dashboard/static/js/agente.js` | Chat lateral: leitura do SSE, markdown (marked + DOMPurify via cdnjs), passos de consulta |
@@ -69,6 +71,8 @@ O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Proj
 - Dados vão de dez/2024 a 01/11/2026; novembro/2026 está incompleto e fica fora das comparações.
 - **Painel e agente não leem mais o banco.** Depois de mudar dados ou o cálculo em `data.py`, rode
   `uv run jobs/gerar_snapshot.py` (sem `--se-mudou` quando só o cálculo mudou, porque a assinatura do banco é a mesma).
+- **Mudou uma ficha ou pergunta em `catalogo.py`?** Gere uma versão nova (`uv run jobs/gerar_snapshot.py`): fichas e
+  textos ficam presos à versão. Cada versão nova custa ~15 chamadas de IA (recorte padrão); `--sem-textos` evita.
 - **`pkill -f app.py` mata o próprio shell** (o padrão casa com o comando). Use `fuser -k 5000/tcp`.
 - SDK Python do Blob: `get_blob` não tem `use_cache`; o ponteiro é gravado com `cache_control_max_age=60`.
 
@@ -167,7 +171,7 @@ Meta: a carga no banco depende de quantas vezes os dados mudam, não de quantos 
 Meta: perguntas comuns respondidas na hora, sem custo de IA, avisando a data dos dados.
 
 ### F3.1 Catálogo e fichas
-- [ ] `dashboard/catalogo.py` com ~15 perguntas iniciais, cada uma com: `id`, texto canônico, variações,
+- [x] `dashboard/catalogo.py` com ~15 perguntas iniciais, cada uma com: `id`, texto canônico, variações,
       parâmetros de recorte aceitos e uma função que calcula a **ficha** (números) a partir do snapshot.
       Perguntas iniciais, derivadas do painel:
   - Por que o OTD está abaixo da meta?
@@ -185,23 +189,27 @@ Meta: perguntas comuns respondidas na hora, sem custo de IA, avisando a data dos
   - Quanto custaria mover volume da pior para a melhor transportadora?
   - Como estamos contra o ano anterior?
   - Qual transportadora tem o melhor custo-benefício?
-- [ ] O job da F2 calcula as fichas de **todas as perguntas × todos os recortes** (barato, sem IA).
+- [x] O job da F2 calcula as fichas de **todas as perguntas × todos os recortes** (barato, sem IA): `fichas.json.gz`, ~160 KB.
+      Fichas vêm do payload do painel + da fatia do recorte (`data.fatia`); a tabela-fato ganhou o nome do cliente.
 
 ### F3.2 Texto das respostas
-- [ ] Texto gerado pela IA **a partir da ficha**:
-  - pré-gerado na F2 para as perguntas mais comuns no recorte padrão (`12m`, todas as regiões, todos os segmentos);
-  - demais combinações sob demanda, na primeira vez que alguém perguntar, e guardadas até a próxima versão.
-- [ ] Validação: todo número citado no texto precisa existir na ficha; se não existir, a resposta não é publicada
-      e a pergunta cai no agente completo.
+- [x] Texto gerado pela IA **a partir da ficha** (`claude-opus-5-5`, esforço `low`, `fallbacks="default"`, sem streaming):
+  - pré-gerado pelo job para as **15** perguntas no recorte padrão (`12m`, todas, todos), antes de trocar o ponteiro.
+    Medido: 15/15 válidos, ~20 s em paralelo, ~18 mil tokens de entrada + ~6 mil de saída por versão;
+  - demais combinações sob demanda (medido: ~5,7 s), gravadas no Blob da versão e na memória (depois: ~3 ms).
+- [x] Validação: todo número citado precisa existir na ficha (inteiros 0–12 liberados para contagens/listas).
+      Falhou → 1 nova tentativa citando os números errados (histórico append-only) → senão vai ao agente e a falha
+      fica na memória para não pagar de novo. Recorte sem dados → frase da ficha, sem IA.
 
 ### F3.3 Reconhecimento da pergunta (antes de chamar o agente)
-- [ ] Nível 1: botões de sugestão apontam direto para o `id` da pergunta.
-- [ ] Nível 2: texto digitado igual a uma pergunta conhecida, depois de normalizado (minúsculas, sem acentos nem pontuação).
+- [x] Nível 1: botões de sugestão (perguntas com `destaque`) enviam o `pergunta_id`.
+- [x] Nível 2: texto digitado igual ao canônico ou a uma variação, depois de normalizado (minúsculas, sem acentos nem pontuação).
 - [ ] Nível 3 (depois): Claude Haiku 5.5 tenta encaixar o texto livre numa pergunta do catálogo e extrair o recorte.
       Só usa a resposta pronta com alta confiança; senão, agente completo.
-- [ ] Cabeçalho obrigatório da resposta pronta:
+- [x] Cabeçalho obrigatório da resposta pronta (testado em claro, escuro e 390 px):
       `Respondendo: <pergunta canônica> · <recorte>` / `Dados até <data> · atualizado em <data hora>` /
-      botão **"Não era isso? Perguntar ao analista"**.
+      botão **"Não era isso? Perguntar ao analista"** (reenvia com `forcar_agente`).
+- [x] A resposta pronta entra como contexto na próxima pergunta livre da mesma conversa (sem turno sintético no histórico).
 
 ---
 
@@ -310,4 +318,7 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 | 02/11/2026 | Assinatura do banco = contagens + último pedido + somas, numa transação | "Data do pedido mais recente" sozinha não detecta correções em pedidos antigos |
 | 02/11/2026 | `vercel link` antecipado da F6 para a F2 | A loja Blob precisa de projeto conectado para ter credenciais (OIDC/token) |
 | 02/11/2026 | Cron diário | Plano Hobby; os dados mudam por carga, não continuamente |
+| 02/11/2026 | Fichas com números já formatados; validação por igualdade de texto dos números | Regra simples e verificável: o modelo copia, não calcula. Arredondar ("81%") é recusado de propósito |
+| 02/11/2026 | Catálogo responde pelo mesmo endpoint SSE do agente (evento `pronta`) | Um caminho só no front; queda para o agente é transparente |
+| 02/11/2026 | Texto pronto usa Opus 5.5 com esforço `low` | Padrão do projeto; tarefa simples; 7,5 s e válido na 1ª tentativa no teste |
 | 02/11/2026 | Guardar pergunta + nota 0–10 + comentário, sem identificação | Necessário para medir qualidade e evoluir o catálogo; anonimizado por LGPD |

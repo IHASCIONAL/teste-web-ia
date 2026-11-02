@@ -27,6 +27,7 @@ select
     p.valor_mercadoria,
     p.peso_kg,
     p.status,
+    c.nome                      as cliente,
     c.segmento,
     c.regiao,
     cd.nome                     as cd,
@@ -189,6 +190,20 @@ def intervalo_periodo(base: pd.DataFrame, periodo: str) -> tuple[str, str]:
     return ini.date().isoformat(), fim.date().isoformat()
 
 
+def filtrar(base: pd.DataFrame, regiao: str, segmento: str) -> pd.DataFrame:
+    df = base
+    if regiao != "todas":
+        df = df[df["regiao"] == regiao]
+    if segmento != "todos":
+        df = df[df["segmento"] == segmento]
+    return df
+
+
+def fatia(base: pd.DataFrame, periodo: str, regiao: str, segmento: str) -> pd.DataFrame:
+    """Linhas do recorte, exatamente as que o painel usa para os blocos do período."""
+    return filtrar(base, regiao, segmento).loc[lambda d: d["mes_idx"].isin(_janela(base, periodo).meses)]
+
+
 def painel(base: pd.DataFrame, gerado_em: pd.Timestamp,
            periodo: str = "12m", regiao: str = "todas", segmento: str = "todos") -> dict:
     """Payload completo do painel para um recorte. `gerado_em` deve ter fuso (UTC)."""
@@ -196,12 +211,7 @@ def painel(base: pd.DataFrame, gerado_em: pd.Timestamp,
         periodo = "12m"
 
     janela = _janela(base, periodo)
-    df = base
-    if regiao != "todas":
-        df = df[df["regiao"] == regiao]
-    if segmento != "todos":
-        df = df[df["segmento"] == segmento]
-
+    df = filtrar(base, regiao, segmento)
     meses = janela.meses
     cur = df[df["mes_idx"].isin(meses)]
 

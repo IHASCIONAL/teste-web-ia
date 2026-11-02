@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 import psycopg
 
-from . import data, snapshot
+from . import catalogo, data, respostas, snapshot
 
 log = logging.getLogger(__name__)
 
@@ -88,7 +88,7 @@ def _montar_duckdb(tabelas: dict[str, pd.DataFrame], destino: Path) -> None:
         con.close()
 
 
-def gerar(armazem: snapshot.Armazem | None = None, *, se_mudou: bool = False) -> dict:
+def gerar(armazem: snapshot.Armazem | None = None, *, se_mudou: bool = False, textos: bool = True) -> dict:
     """Publica uma nova versão. Devolve um resumo (inclui `publicado: bool`)."""
     armazem = armazem or snapshot.armazem_padrao()
     t0 = time.monotonic()
@@ -112,16 +112,20 @@ def gerar(armazem: snapshot.Armazem | None = None, *, se_mudou: bool = False) ->
     versao = gerado_em.strftime("%Y%m%dT%H%M%SZ")
     base = data.preparar(fato)
 
-    recortes = {}
+    recortes, fichas = {}, {}
     for periodo, regiao, segmento in data.recortes(base):
         p = data.painel(base, gerado_em, periodo, regiao, segmento)
         p["versao_dados"] = versao
-        recortes[snapshot.chave_recorte(periodo, regiao, segmento)] = p
+        chave = snapshot.chave_recorte(periodo, regiao, segmento)
+        recortes[chave] = p
+        fichas[chave] = catalogo.fichas(p, data.fatia(base, periodo, regiao, segmento))
     t_calculo = time.monotonic() - t0 - t_banco
 
-    pacote = gzip.compress(json.dumps({"versao": versao, "recortes": recortes},
-                                      ensure_ascii=False, default=_json_padrao,
-                                      allow_nan=False).encode(), mtime=0)
+    def comprimir(conteudo: dict) -> bytes:
+        return gzip.compress(json.dumps({"versao": versao, "recortes": conteudo}, ensure_ascii=False,
+                                        default=_json_padrao, allow_nan=False).encode(), mtime=0)
+
+    pacote, pacote_fichas = comprimir(recortes), comprimir(fichas)
 
     with tempfile.TemporaryDirectory(prefix="snapshot_") as tmp:
         arq = Path(tmp) / snapshot.ARQ_BASE
@@ -135,13 +139,21 @@ def gerar(armazem: snapshot.Armazem | None = None, *, se_mudou: bool = False) ->
         "assinatura": assinatura,
         "intervalos": {p: data.intervalo_periodo(base, p) for p in data.PERIODOS},
         "recortes": len(recortes),
-        "arquivos": {snapshot.ARQ_PAINEL: len(pacote), snapshot.ARQ_BASE: len(base_duckdb)},
+        "arquivos": {snapshot.ARQ_PAINEL: len(pacote), snapshot.ARQ_FICHAS: len(pacote_fichas),
+                     snapshot.ARQ_BASE: len(base_duckdb)},
     }
 
     armazem.gravar(snapshot.caminho(versao, snapshot.ARQ_PAINEL), pacote,
                    imutavel=True, tipo="application/gzip")
+    armazem.gravar(snapshot.caminho(versao, snapshot.ARQ_FICHAS), pacote_fichas,
+                   imutavel=True, tipo="application/gzip")
     armazem.gravar(snapshot.caminho(versao, snapshot.ARQ_BASE), base_duckdb,
                    imutavel=True, tipo="application/octet-stream")
+    # textos das perguntas no recorte padrão: prontos antes de a versão ficar visível
+    chave_padrao = snapshot.chave_recorte(*respostas.RECORTE_PADRAO)
+    pre = (respostas.pre_gerar(armazem, versao, recortes[chave_padrao], fichas[chave_padrao])
+           if textos else {"gerados": 0, "motivo": "desligado"})
+    t_textos = time.monotonic() - t0 - t_banco - t_calculo
     # por último: só agora a versão nova fica visível
     armazem.gravar(snapshot.PONTEIRO, json.dumps(manifesto, ensure_ascii=False, indent=2).encode(),
                    imutavel=False, tipo="application/json")
@@ -149,5 +161,6 @@ def gerar(armazem: snapshot.Armazem | None = None, *, se_mudou: bool = False) ->
     return {"publicado": True, "versao": versao, "armazem": armazem.nome,
             "anterior": anterior["versao"] if anterior else None,
             "recortes": len(recortes), "bytes": manifesto["arquivos"],
-            "segundos": {"banco": round(t_banco, 1), "calculo": round(t_calculo, 1),
+            "textos": pre,
+            "segundos": {"banco": round(t_banco, 1), "calculo": round(t_calculo, 1), "textos": round(t_textos, 1),
                          "total": round(time.monotonic() - t0, 1)}}

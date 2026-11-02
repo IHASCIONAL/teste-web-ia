@@ -5,12 +5,10 @@
   const btnAbrir = $("#agente-abrir"), btnFechar = $("#agente-fechar"), btnNova = $("#agente-nova");
   let conversaId = null, ocupado = false;
 
-  const SUGESTOES = [
-    "Por que o OTD está abaixo da meta de 95%?",
-    "Quais clientes mais sofrem com atraso?",
-    "Quanto custaria mover o volume da Via Norte para a Carga Certa?",
-    "Compare a Black Friday de 2025 com a de 2024.",
-  ];
+  // perguntas do catálogo (resposta pronta, nível 1: vão com o id) + um exemplo livre para o agente
+  let SUGESTOES = [];
+  try { SUGESTOES = JSON.parse($("#sugestoes")?.textContent || "[]"); } catch { /* sem sugestões */ }
+  SUGESTOES.push({ texto: "Compare a Black Friday de 2025 com a de 2024." });
 
   // markdown seguro: marked + DOMPurify; sem as libs, cai para texto puro
   function renderMarkdown(el, md) {
@@ -37,8 +35,8 @@
     );
     const chips = h("div", "agente-sugestoes");
     SUGESTOES.forEach((s) => {
-      const b = h("button", "chip", s); b.type = "button";
-      b.addEventListener("click", () => enviar(s));
+      const b = h("button", "chip", s.texto); b.type = "button";
+      b.addEventListener("click", () => enviar(s.texto, { perguntaId: s.id }));
       chips.appendChild(b);
     });
     w.appendChild(chips);
@@ -69,7 +67,25 @@
   });
   campo.addEventListener("input", () => { campo.style.height = "auto"; campo.style.height = `${Math.min(160, campo.scrollHeight)}px`; });
 
-  async function enviar(texto) {
+  // cabeçalho obrigatório da resposta pronta (F3.3): o que respondeu e de quando são os dados
+  function respostaPronta(resp, corpo, d, textoOriginal) {
+    const cab = h("div", "pronta-cab");
+    const l1 = h("p", "pronta-resp");
+    l1.append(h("span", "pronta-rotulo", "Respondendo: "), h("strong", null, d.pergunta), document.createTextNode(` · ${d.recorte}`));
+    cab.append(l1, h("p", "pronta-dados", `Dados até ${d.dados_ate} · atualizado em ${d.atualizado_em}`));
+    resp.insertBefore(cab, corpo);
+    renderMarkdown(corpo, d.texto);
+    const b = h("button", "btn-ghost pronta-agente", "Não era isso? Perguntar ao analista");
+    b.type = "button";
+    b.addEventListener("click", () => {
+      if (ocupado) return;
+      b.disabled = true;
+      enviar(textoOriginal, { forcar: true });
+    });
+    resp.appendChild(b);
+  }
+
+  async function enviar(texto, opcoes = {}) {
     texto = (texto || "").trim();
     if (!texto || ocupado) return;
     ocupado = true;
@@ -77,7 +93,8 @@
     campo.value = ""; campo.style.height = "auto";
     $(".agente-vazio", lista)?.remove();
 
-    lista.appendChild(h("div", "msg msg-usuario", texto));
+    if (opcoes.forcar) lista.appendChild(h("p", "msg-encaminhada muted", "Encaminhado ao analista de IA"));
+    else lista.appendChild(h("div", "msg msg-usuario", texto));
     const resp = h("div", "msg msg-agente");
     const atividade = h("div", "atividade");
     const corpo = h("div", "md");
@@ -96,7 +113,10 @@
       const r = await fetch("/api/agente", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversa_id: conversaId, mensagem: texto, filtros }),
+        body: JSON.stringify({
+          conversa_id: conversaId, mensagem: texto, filtros,
+          pergunta_id: opcoes.perguntaId || null, forcar_agente: !!opcoes.forcar,
+        }),
       });
       if (!r.ok || !r.body) {
         const j = await r.json().catch(() => ({}));
@@ -120,6 +140,8 @@
           if (!dados) continue;
           const d = JSON.parse(dados);
           if (evento === "inicio") conversaId = d.conversa_id;
+          else if (evento === "status") { status.hidden = false; status.lastChild.textContent = d.texto; }
+          else if (evento === "pronta") { status.hidden = true; respostaPronta(resp, corpo, d, texto); md = null; }
           else if (evento === "texto") {
             md += d.delta;
             status.hidden = true;
@@ -151,7 +173,7 @@
           }
         }
       }
-      pintar();
+      if (md !== null) pintar();
     } catch (e) {
       const erro = h("div", "msg-erro", e.message || "Falha ao falar com o agente.");
       resp.appendChild(erro);

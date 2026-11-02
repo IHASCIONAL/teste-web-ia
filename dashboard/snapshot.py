@@ -3,6 +3,8 @@
 Layout no armazenamento (Vercel Blob privado em produção, pasta `.snapshot/` em dev):
 
     versoes/<versao>/painel.json.gz   payload do painel para todos os recortes
+    versoes/<versao>/fichas.json.gz   fichas do catálogo de perguntas, por recorte
+    versoes/<versao>/respostas/...    textos prontos do catálogo (gerados sob demanda)
     versoes/<versao>/base.duckdb      cópia das 5 tabelas para o SQL do agente
     versao_atual.json                 ponteiro: versão vigente + manifesto
 
@@ -31,6 +33,7 @@ log = logging.getLogger(__name__)
 
 PONTEIRO = "versao_atual.json"
 ARQ_PAINEL = "painel.json.gz"
+ARQ_FICHAS = "fichas.json.gz"
 ARQ_BASE = "base.duckdb"
 CACHE_IMUTAVEL_S = 365 * 24 * 3600
 CACHE_PONTEIRO_S = 60          # mínimo aceito pelo Blob; o ponteiro precisa propagar rápido
@@ -132,7 +135,7 @@ class Leitor:
         self._checado_em = 0.0
         self._lock_ponteiro = threading.Lock()
         self._lock_pacote = threading.Lock()
-        self._pacote: tuple[str, dict[str, bytes]] | None = None
+        self._pacotes: dict[str, tuple[str, dict]] = {}       # nome → (versão, recortes)
         self._lock_arquivo = threading.Lock()
         self._dir_local = Path(tempfile.gettempdir()) / "painel_snapshot"
 
@@ -164,30 +167,35 @@ class Leitor:
     def versao(self) -> str:
         return self.manifesto()["versao"]
 
-    def _recortes(self) -> tuple[str, dict[str, bytes]]:
+    def _pacote(self, nome: str, transformar=lambda v: v) -> tuple[str, dict]:
         versao = self.versao()
-        atual = self._pacote
+        atual = self._pacotes.get(nome)
         if atual and atual[0] == versao:
             return atual
         with self._lock_pacote:                # coalescência: um download por versão
-            if self._pacote and self._pacote[0] == versao:
-                return self._pacote
-            bruto = self.armazem.ler(caminho(versao, ARQ_PAINEL))
+            atual = self._pacotes.get(nome)
+            if atual and atual[0] == versao:
+                return atual
+            bruto = self.armazem.ler(caminho(versao, nome))
             if bruto is None:
-                raise SnapshotIndisponivel(f"Versão {versao} sem {ARQ_PAINEL}.")
+                raise SnapshotIndisponivel(f"Versão {versao} sem {nome}.")
             dados = json.loads(gzip.decompress(bruto))
-            # guarda já serializado: a resposta HTTP sai sem novo json.dumps
-            self._pacote = (versao, {k: json.dumps(v, ensure_ascii=False).encode()
-                                     for k, v in dados["recortes"].items()})
-            return self._pacote
+            atual = (versao, {k: transformar(v) for k, v in dados["recortes"].items()})
+            self._pacotes[nome] = atual
+            return atual
 
     def painel_json(self, periodo: str, regiao: str, segmento: str) -> tuple[str, bytes]:
         """(versão, corpo JSON). KeyError se o recorte não existe."""
-        versao, recortes = self._recortes()
+        # guardado já serializado: a resposta HTTP sai sem novo json.dumps
+        versao, recortes = self._pacote(ARQ_PAINEL, lambda v: json.dumps(v, ensure_ascii=False).encode())
         return versao, recortes[chave_recorte(periodo, regiao, segmento)]
 
     def painel(self, periodo: str, regiao: str, segmento: str) -> dict:
         return json.loads(self.painel_json(periodo, regiao, segmento)[1])
+
+    def ficha(self, pid: str, periodo: str, regiao: str, segmento: str) -> dict:
+        """Ficha de uma pergunta do catálogo. KeyError se pergunta ou recorte não existem."""
+        return self._pacote(ARQ_FICHAS)[1][chave_recorte(periodo, regiao, segmento)][pid]
 
     def arquivo_local(self, nome: str) -> tuple[str, Path]:
         """Baixa um arquivo da versão vigente para o disco temporário (uma vez por versão)."""

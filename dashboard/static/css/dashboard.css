@@ -295,6 +295,15 @@ th[aria-sort="descending"]::after { content: " ↓"; }
 .pulso { width: 8px; height: 8px; border-radius: 50%; background: var(--series-1); animation: pulso 1s ease-in-out infinite; }
 @keyframes pulso { 50% { opacity: 0.25; } }
 @media (prefers-reduced-motion: reduce) { .pulso { animation: none; } .agente { transition: none; } }
+/* resposta pronta do catálogo (F3) */
+.pronta-cab { margin-bottom: 8px; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); font-size: 12px; line-height: 1.45; }
+.pronta-resp { color: var(--text-secondary); }
+.pronta-rotulo { color: var(--text-muted); }
+.pronta-resp strong { color: var(--text-primary); font-weight: 600; }
+.pronta-dados { color: var(--text-muted); margin-top: 2px; }
+.pronta-agente { margin-top: 10px; font-size: 13px; }
+.pronta-agente:disabled { opacity: 0.5; cursor: default; }
+.msg-encaminhada { align-self: center; font-size: 12px; }
 .msg-erro { margin-top: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--critical); font-size: 13px; }
 .agente-form { display: flex; gap: 8px; align-items: flex-end; padding: 12px 16px 6px; border-top: 1px solid var(--border); }
 .agente-form textarea {

@@ -26,6 +26,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--se-mudou", action="store_true", help="não publica se a assinatura do banco não mudou")
     ap.add_argument("--armazem", choices=["local", "blob"], help="padrão: SNAPSHOT_ARMAZEM ou detecção automática")
+    ap.add_argument("--sem-textos", action="store_true", help="não pré-gera os textos do catálogo (sem custo de IA)")
     args = ap.parse_args()
 
     load_dotenv(RAIZ / ".env")
@@ -35,7 +36,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    resumo = gerador.gerar(snapshot.armazem_padrao(), se_mudou=args.se_mudou)
+    resumo = gerador.gerar(snapshot.armazem_padrao(), se_mudou=args.se_mudou, textos=not args.sem_textos)
     print(json.dumps(resumo, ensure_ascii=False, indent=2))
 
 

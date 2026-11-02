@@ -8,7 +8,7 @@ import os
 from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, render_template, request, stream_with_context
 
-from . import agente, snapshot
+from . import agente, catalogo, snapshot
 
 # Navegador revalida a cada minuto (304 barato); CDN guarda 5 min e serve a cópia
 # antiga enquanto revalida. Após trocar a versão, o painel muda em até ~5 min.
@@ -24,7 +24,8 @@ def create_app() -> Flask:
 
     @app.get("/")
     def index():
-        return render_template("index.html")
+        destaques = [{"id": q.id, "texto": q.texto} for q in catalogo.PERGUNTAS if q.destaque]
+        return render_template("index.html", sugestoes=destaques)
 
     @app.get("/api/painel")
     def api_painel():
@@ -53,7 +54,9 @@ def create_app() -> Flask:
             return jsonify({"erro": "Mensagem vazia."}), 400
         if len(mensagem) > 4000:
             return jsonify({"erro": "Mensagem longa demais (máx. 4.000 caracteres)."}), 400
-        gen = agente.conversar(corpo.get("conversa_id"), mensagem, corpo.get("filtros") or {})
+        gen = agente.conversar(corpo.get("conversa_id"), mensagem, corpo.get("filtros") or {},
+                               pergunta_id=corpo.get("pergunta_id"),
+                               forcar_agente=bool(corpo.get("forcar_agente")))
         return Response(stream_with_context(gen), mimetype="text/event-stream",
                         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
