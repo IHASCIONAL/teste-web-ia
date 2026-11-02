@@ -1,24 +1,22 @@
 """Camada de dados do painel: carrega a base de logística do Supabase e calcula
 KPIs, séries, rankings e insights para um recorte (período × região × segmento).
 
-A base tem ~30 mil pedidos, então carregamos uma tabela-fato (pedido + entrega +
-dimensões) uma vez, guardamos em memória com TTL e agregamos com pandas. Cada
-requisição de filtro responde em milissegundos, sem ida ao banco.
+Este módulo só calcula. Quem chama é o job `jobs/gerar_snapshot.py`, que lê o banco
+uma vez, monta a tabela-fato (pedido + entrega + dimensões) e pré-calcula o payload
+de todos os recortes. O app web lê esses resultados prontos (ver `snapshot.py`).
 """
 
 from __future__ import annotations
 
 import math
 import os
-import threading
-import time
 from dataclasses import dataclass
+from itertools import product
 
 import pandas as pd
 import psycopg
 
 META_OTD = 0.95          # meta corporativa de entregas no prazo
-CACHE_TTL_S = 600        # 10 min
 
 FACT_SQL = """
 select
@@ -62,34 +60,24 @@ PERIODOS = {
 
 
 # --------------------------------------------------------------------------- #
-# Carga + cache
+# Carga (usada pelo job de snapshot)
 # --------------------------------------------------------------------------- #
 
-class Store:
-    def __init__(self) -> None:
-        self._df: pd.DataFrame | None = None
-        self._loaded_at = 0.0
-        self._lock = threading.Lock()
-
-    def get(self) -> tuple[pd.DataFrame, float]:
-        with self._lock:
-            if self._df is None or time.time() - self._loaded_at > CACHE_TTL_S:
-                self._df = _preparar(_carregar())
-                self._loaded_at = time.time()
-            return self._df, self._loaded_at
-
-
-def _carregar() -> pd.DataFrame:
+def conectar() -> psycopg.Connection:
     url = os.environ.get("SUPABASE_DB_URL")
     if not url:
         raise RuntimeError("Defina SUPABASE_DB_URL no .env (veja .env.example).")
-    with psycopg.connect(url, connect_timeout=15) as conn, conn.cursor() as cur:
+    return psycopg.connect(url, connect_timeout=15)
+
+
+def carregar_fato(conn: psycopg.Connection) -> pd.DataFrame:
+    with conn.cursor() as cur:
         cur.execute(FACT_SQL)
         cols = [c.name for c in cur.description]
         return pd.DataFrame(cur.fetchall(), columns=cols)
 
 
-def _preparar(df: pd.DataFrame) -> pd.DataFrame:
+def preparar(df: pd.DataFrame) -> pd.DataFrame:
     for c in ("valor_mercadoria", "peso_kg", "sla_contratado_pct", "custo_frete"):
         df[c] = pd.to_numeric(df[c], errors="coerce").astype(float)
     df["nota_cliente"] = pd.to_numeric(df["nota_cliente"], errors="coerce").astype(float)
@@ -111,7 +99,11 @@ def _preparar(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-STORE = Store()
+def recortes(base: pd.DataFrame) -> list[tuple[str, str, str]]:
+    """Todas as combinações período × região × segmento que o painel oferece."""
+    regioes = ["todas", *sorted(base["regiao"].unique().tolist())]
+    segmentos = ["todos", *sorted(base["segmento"].unique().tolist())]
+    return list(product(PERIODOS, regioes, segmentos))
 
 
 # --------------------------------------------------------------------------- #
@@ -189,17 +181,17 @@ def _janela(df: pd.DataFrame, periodo: str) -> Janela:
 # Montagem do payload
 # --------------------------------------------------------------------------- #
 
-def intervalo_periodo(periodo: str) -> tuple[str, str]:
+def intervalo_periodo(base: pd.DataFrame, periodo: str) -> tuple[str, str]:
     """Datas (inclusive) de pedido que o painel usa para o período, em ISO."""
-    base, _ = STORE.get()
     j = _janela(base, periodo if periodo in PERIODOS else "12m")
     ini = pd.Timestamp(year=j.inicio // 12, month=j.inicio % 12 + 1, day=1)
     fim = pd.Timestamp(year=j.fim // 12, month=j.fim % 12 + 1, day=1) + pd.offsets.MonthEnd(0)
     return ini.date().isoformat(), fim.date().isoformat()
 
 
-def painel(periodo: str = "12m", regiao: str = "todas", segmento: str = "todos") -> dict:
-    base, carregado_em = STORE.get()
+def painel(base: pd.DataFrame, gerado_em: pd.Timestamp,
+           periodo: str = "12m", regiao: str = "todas", segmento: str = "todos") -> dict:
+    """Payload completo do painel para um recorte. `gerado_em` deve ter fuso (UTC)."""
     if periodo not in PERIODOS:
         periodo = "12m"
 
@@ -278,8 +270,7 @@ def painel(periodo: str = "12m", regiao: str = "todas", segmento: str = "todos")
             "label": PERIODOS[periodo],
             "intervalo": f"{_mes_label(meses[0])} – {_mes_label(meses[-1])}" if len(meses) > 1 else _mes_label(meses[0]),
             "comparacao": comp_label,
-            "atualizado_em": pd.Timestamp(carregado_em, unit="s").tz_localize("UTC")
-                               .tz_convert("America/Sao_Paulo").strftime("%d/%m/%Y %H:%M"),
+            "atualizado_em": gerado_em.tz_convert("America/Sao_Paulo").strftime("%d/%m/%Y %H:%M"),
             "dados_ate": base["data_pedido"].max().strftime("%d/%m/%Y"),
         },
         "hero": hero,

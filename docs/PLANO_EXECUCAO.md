@@ -13,26 +13,35 @@ simultâneos, sem consultas desnecessárias ao banco nem chamadas desnecessária
 
 ## Guia para o próximo agente (leia primeiro)
 
-**Próximo passo:** F2 (snapshot versionado). Antes, confirmar com o usuário se a chave da Anthropic já foi rotacionada (F1).
-O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Não pule fases sem combinar com o usuário. Ele conversa em português; responda em português.
+**Próximo passo:** F3 (Q&R de perguntas prováveis), usando o snapshot da F2 como fonte das fichas.
+O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Projeto Vercel já vinculado (`.vercel/`). Não pule fases sem combinar com o usuário. Ele conversa em português; responda em português.
 
 ### Mapa do código
 | Arquivo | O que faz |
 |---|---|
 | `app.py` | Entrada local: `uv run app.py` → http://localhost:5000 (escuta em `0.0.0.0` por causa do WSL2 → Windows) |
-| `dashboard/__init__.py` | Rotas: `/` (página), `GET /api/painel?periodo&regiao&segmento`, `POST /api/agente` (SSE), `/healthz` |
-| `dashboard/data.py` | Carrega a tabela-fato do Supabase (cache em memória, TTL 10 min), calcula KPIs, séries, rankings e insights. `_janela()` define os períodos (só meses fechados) e a comparação é ano contra ano |
-| `dashboard/agente.py` | Agente Claude: prompt de sistema com as definições de KPI, ferramentas `executar_sql` (DuckDB) e `resumo_painel`, laço de ferramentas com streaming, conversas em memória |
+| `dashboard/__init__.py` | Rotas: `/` (página), `GET /api/painel` (lê do snapshot, `ETag` + `Cache-Control`), `POST /api/agente` (SSE), `GET /api/cron/snapshot` (protegido por `CRON_SECRET`), `/healthz` (mostra a versão) |
+| `dashboard/data.py` | Só calcula: KPIs, séries, rankings e insights de um recorte a partir da tabela-fato. `_janela()` define os períodos (só meses fechados) e a comparação é ano contra ano |
+| `dashboard/snapshot.py` | Layout do snapshot, armazenamento (`ArmazemLocal` em `.snapshot/` ou `ArmazemBlob` privado) e `LEITOR`, que o app usa: ponteiro relido a cada 5 min, pacote em memória por versão, download único (coalescido) |
+| `dashboard/gerador.py` | Gera e publica uma versão: uma transação no banco → `painel.json.gz` (180 recortes) + `base.duckdb` → ponteiro por último. `se_mudou=True` compara a assinatura do banco e não publica se nada mudou |
+| `jobs/gerar_snapshot.py` | CLI do gerador: `uv run jobs/gerar_snapshot.py [--se-mudou] [--armazem local\|blob]` |
+| `dashboard/agente.py` | Agente Claude: prompt de sistema com as definições de KPI, ferramentas `executar_sql` (DuckDB sobre `base.duckdb` do snapshot) e `resumo_painel` (payload do snapshot), laço de ferramentas com streaming, conversas em memória |
 | `dashboard/static/js/charts.js` | Biblioteca de gráficos em SVG puro (specs da skill dataviz) |
 | `dashboard/static/js/dashboard.js` | Filtros, KPIs, insights, gráficos; expõe `window.painelFiltros()` para o agente |
 | `dashboard/static/js/agente.js` | Chat lateral: leitura do SSE, markdown (marked + DOMPurify via cdnjs), passos de consulta |
 | `dashboard/static/css/dashboard.css` | Tokens claro/escuro da paleta validada + layout + chat |
-| `gerar_dados_logistica.py` | Gera e carrega a base sintética (`--recriar` apaga e recarrega as 5 tabelas) |
+| `gerar_dados_logistica.py` | Gera e carrega a base sintética (`--recriar` apaga e recarrega as 5 tabelas) e publica um snapshot no fim (`--sem-snapshot` desliga) |
+| `vercel.json` | Cron diário 09:00 UTC → `/api/cron/snapshot` |
 
 ### Ambiente e segredos
 - `.env` (ignorado pelo Git) contém `SUPABASE_DB_URL` (session pooler, porta 5432) e `ANTHROPIC_API_KEY`.
+- `.env.local` (ignorado, gerado por `vercel env pull .env.local --yes`) contém `BLOB_READ_WRITE_TOKEN` da loja
+  `painel-snapshot` e um `VERCEL_OIDC_TOKEN` que expira em ~12 h. Com o token presente, app e job usam o Blob;
+  `SNAPSHOT_ARMAZEM=local` força a pasta `.snapshot/`.
+- Vercel: projeto `teste-web-ia` (`prj_PX8c5nJtlAKtZ3GsuwqlGIvitz0t`), time `team_v7W0bcH4EWPEWAWQthHbFr09`,
+  Blob privado `painel-snapshot` em `iad1` (mesma região do Supabase, us-east-1).
   Carregue com `load_dotenv(".env")` (passe o caminho: `load_dotenv()` sem argumento falha quando o script vem de stdin).
-- Dependências via `uv` (`pyproject.toml`): flask, pandas, psycopg, python-dotenv, anthropic **2.3.0**, duckdb **2.0.0**.
+- Dependências via `uv` (`pyproject.toml`): flask, pandas, psycopg, python-dotenv, anthropic **2.3.0**, duckdb **2.0.0**, vercel **0.12.1** (SDK Python do Blob: `vercel.blob.sync`), pyarrow.
 - Vercel CLI 65.9.0 logada como `ihascional`; plugin `vercel@claude-plugins-official` instalado (skills `vercel:*`).
 
 ### Skills a carregar antes de cada tipo de tarefa
@@ -58,6 +67,10 @@ O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Não
   `fallbacks="default"` + beta `server-side-fallback-2026-07-01` já foi testado e funciona com o SDK 2.3.0.
 - **Ferramentas com `eager_input_streaming`** não são validadas pelo servidor; `_validar()` em `agente.py` faz isso.
 - Dados vão de dez/2024 a 01/11/2026; novembro/2026 está incompleto e fica fora das comparações.
+- **Painel e agente não leem mais o banco.** Depois de mudar dados ou o cálculo em `data.py`, rode
+  `uv run jobs/gerar_snapshot.py` (sem `--se-mudou` quando só o cálculo mudou, porque a assinatura do banco é a mesma).
+- **`pkill -f app.py` mata o próprio shell** (o padrão casa com o comando). Use `fuser -k 5000/tcp`.
+- SDK Python do Blob: `get_blob` não tem `use_cache`; o ponteiro é gravado com `cache_control_max_age=60`.
 
 ---
 
@@ -110,15 +123,14 @@ Vincular o projeto, configurar variáveis de ambiente e fazer o deploy ficam na 
 - [x] **Autenticar o MCP:** feito pelo usuário em 02/11/2026.
 - [x] **Verificar:** `list_teams` → `ihascionals-projects` (`team_v7W0bcH4EWPEWAWQthHbFr09`); `search_vercel_documentation` responde.
 - [ ] Manter confirmação humana para qualquer ação do MCP que altere algo.
-- [ ] **Não** vincular projeto nesta fase (o guia pede para vincular só quando for necessário, na F6).
+- [x] **Não** vincular projeto nesta fase. (Vinculado depois, na F2, porque a loja Blob precisa de um projeto.)
 
 ---
 
 ## F1 — Commit do agente e higiene
 
 - [x] Commit do agente de IA: `3ff04e6` na branch `feat/agente-ia`.
-- [ ] **Rotacionar a `ANTHROPIC_API_KEY`**: a atual foi exposta em texto puro na conversa.
-      Gerar nova chave no Console da Anthropic, revogar a antiga e atualizar o `.env`.
+- [x] ~~Rotacionar a `ANTHROPIC_API_KEY`~~ dispensado pelo usuário em 02/11/2026 (projeto de teste).
 - [x] Criar `.vercelignore` com `.env`, `.venv/`, `__pycache__/`, `.claude/` para nada disso subir no deploy.
 
 ---
@@ -127,18 +139,26 @@ Vincular o projeto, configurar variáveis de ambiente e fazer o deploy ficam na 
 
 Meta: a carga no banco depende de quantas vezes os dados mudam, não de quantos usuários existem.
 
-- [ ] Script `jobs/gerar_snapshot.py`:
-  - lê as 5 tabelas **uma vez**;
-  - gera `snapshot.parquet` (ou `.duckdb`) + `versao_dados`;
-  - pré-calcula o payload do painel para os **180 recortes** (5 períodos × 6 regiões × 6 segmentos);
-  - grava tudo no **Vercel Blob** sob `versoes/<versao_dados>/`;
-  - só no fim, troca o ponteiro `versao_atual.json` (troca atômica: ninguém vê versão pela metade).
-- [ ] App passa a ler o painel do Blob e serve com `Cache-Control` + `ETag` = versão (CDN da Vercel absorve picos).
-- [ ] Agente (`executar_sql`) usa o snapshot da versão atual baixado para `/tmp` da instância.
-- [ ] **Gatilhos de atualização:**
-  - fim do `gerar_dados_logistica.py` chama o job;
-  - **Vercel Cron** periódico verifica se o banco mudou (pela data do pedido mais recente) e só regenera se mudou.
-- [ ] Coalescer requisições: requisições idênticas e simultâneas compartilham um único cálculo.
+- [x] Script `jobs/gerar_snapshot.py` (lógica em `dashboard/gerador.py`):
+  - lê as 5 tabelas + a tabela-fato **uma vez**, numa transação `repeatable read`;
+  - gera `base.duckdb` + `versao_dados` (`AAAAMMDDTHHMMSSZ`, UTC);
+  - pré-calcula o payload do painel para os **180 recortes** num único `painel.json.gz` (~430 KB);
+  - grava no **Vercel Blob** privado sob `versoes/<versao_dados>/`;
+  - por último, troca o ponteiro `versao_atual.json` (manifesto: assinatura do banco, intervalos dos períodos, tamanhos).
+  - Medido: ~5–8 s de banco, 44–85 s de cálculo (pandas, 180 recortes), 2,6 MB de `base.duckdb`.
+- [x] App lê o painel do snapshot e serve com `Cache-Control: public, max-age=60, s-maxage=300, stale-while-revalidate=3600`
+      + `ETag` = versão (304 testado). 1ª requisição de uma instância fria ~1 s (download), depois ~2 ms.
+- [x] Agente (`executar_sql`) abre a `base.duckdb` da versão vigente baixada para `/tmp`; reabre quando a versão muda.
+      `resumo_painel` lê o mesmo payload do painel.
+- [x] **Gatilhos de atualização:**
+  - [x] fim do `gerar_dados_logistica.py` publica o snapshot (`--sem-snapshot` desliga);
+  - [x] **Vercel Cron** diário (09:00 UTC) → `/api/cron/snapshot`, que só regenera se a assinatura do banco mudou
+        (contagens + último pedido + somas de valor e frete). Testado localmente (401 sem segredo; `--se-mudou` em 1,8 s).
+  - [ ] Cron só passa a rodar após o deploy (F6) e com `CRON_SECRET` nas variáveis da Vercel.
+        Precisa de `maxDuration` ≥ 180 s nessa rota (F5), ou de um cálculo mais rápido.
+- [x] Coalescer requisições: 50 requisições simultâneas numa instância fria → 1 download do pacote (testado).
+- [ ] (Melhoria) Acelerar o cálculo dos 180 recortes (filtrar por período uma vez, ou agregar em DuckDB) e
+      apagar versões antigas do Blob (manter as 3 últimas).
 
 ---
 
@@ -237,11 +257,11 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 
 ## F6 — Variáveis de ambiente, deploy e verificação na Vercel
 
-- [ ] `vercel link` (cria ou vincula o projeto; só agora, conforme o guia).
+- [x] `vercel link`: feito na F2 (projeto `teste-web-ia`), junto com a loja Blob `painel-snapshot` conectada a todos os ambientes.
 - [ ] Variáveis de ambiente (Production e Preview), **sem colar valores em logs ou no Git**:
   - `SUPABASE_DB_URL` (transaction pooler, ver F5);
-  - `ANTHROPIC_API_KEY` (a **nova**, rotacionada na F1);
-  - `BLOB_READ_WRITE_TOKEN` (Vercel Blob, F2);
+  - `ANTHROPIC_API_KEY`;
+  - ~~`BLOB_READ_WRITE_TOKEN`~~ já criada pela conexão da loja Blob (F2);
   - `CRON_SECRET` (protege o endpoint do Cron, F2);
   - Redis/Upstash, se for a escolha da F5.
 - [ ] Deploy de **preview** e testes de fumaça:
@@ -268,7 +288,7 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 | # | Pendência | Por quê |
 |---|---|---|
 | 1 | ~~Login na Vercel e OAuth do MCP (F0)~~ ✅ 02/11 | Só o dono da conta pode autenticar |
-| 2 | Rotacionar a chave da Anthropic (F1) | A atual foi exposta na conversa |
+| 2 | ~~Rotacionar a chave da Anthropic (F1)~~ dispensado (projeto de teste) | — |
 | 3 | **Aprovar as migrations no Supabase** (F4, F5) | Na sessão de 02/11, a criação de papel/tabelas foi bloqueada pela proteção do modo automático. Liberar `mcp__supabase__apply_migration` ou aprovar caso a caso |
 | 4 | Escolher Postgres ou Redis para as conversas (F5) | Redis exige serviço extra (Upstash); Postgres já existe |
 | 5 | Definir prazo de retenção das perguntas e avaliações (F4) | LGPD; sugestão: 12 meses |
@@ -284,4 +304,10 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 | 02/11/2026 | Comparações do painel são ano contra ano, só com meses fechados | Sazonalidade forte (Black Friday/Natal) distorce comparação com o período anterior |
 | 02/11/2026 | Q&R guarda **números** pré-calculados para todos os recortes; **texto** da IA sob demanda | Gerar 3.600 textos por atualização desperdiça custo; números são baratos e determinísticos |
 | 02/11/2026 | Commit do agente numa branch (`feat/agente-ia`), não na `main` | Revisar antes de integrar; deploy da F6 pode usar preview da branch |
+| 02/11/2026 | Chave da Anthropic não será rotacionada | Usuário: projeto de teste |
+| 02/11/2026 | Snapshot = 1 pacote gzip com os 180 recortes + 1 `base.duckdb` por versão (não 180 arquivos) | Poucas operações no Blob (franquia do Hobby); o app baixa uma vez por versão e serve da memória |
+| 02/11/2026 | Ponteiro relido só sob demanda, no máximo a cada 5 min | Instância ociosa não gasta operação; versão nova aparece em até ~5 min (+ cache da CDN) |
+| 02/11/2026 | Assinatura do banco = contagens + último pedido + somas, numa transação | "Data do pedido mais recente" sozinha não detecta correções em pedidos antigos |
+| 02/11/2026 | `vercel link` antecipado da F6 para a F2 | A loja Blob precisa de projeto conectado para ter credenciais (OIDC/token) |
+| 02/11/2026 | Cron diário | Plano Hobby; os dados mudam por carga, não continuamente |
 | 02/11/2026 | Guardar pergunta + nota 0–10 + comentário, sem identificação | Necessário para medir qualidade e evoluir o catálogo; anonimizado por LGPD |

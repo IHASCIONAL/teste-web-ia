@@ -1,10 +1,10 @@
 """Agente de IA do painel: Claude + ferramentas sobre a base de logística.
 
 Ferramentas:
-  executar_sql   — SELECT em DuckDB local, uma cópia somente-leitura das 5 tabelas.
-                   O SQL gerado pelo modelo nunca chega ao Supabase.
-  resumo_painel  — o mesmo cálculo do dashboard (data.painel), para que o agente
-                   use exatamente as definições de KPI que o executivo está vendo.
+  executar_sql   — SELECT em DuckDB local: a `base.duckdb` do snapshot vigente, aberta
+                   somente-leitura. O SQL gerado pelo modelo nunca chega ao Supabase.
+  resumo_painel  — o mesmo payload que o painel serve (snapshot pré-calculado), para
+                   que o agente use exatamente os números que o executivo está vendo.
 
 A conversa fica em memória no servidor (append-only), e cada turno é transmitido
 ao navegador via Server-Sent Events.
@@ -14,9 +14,7 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import threading
-import time
 import uuid
 from collections import OrderedDict
 from datetime import date, datetime
@@ -25,10 +23,8 @@ from typing import Iterator
 
 import anthropic
 import duckdb
-import pandas as pd
-import psycopg
 
-from . import data
+from . import data, snapshot
 
 MODELO = "claude-opus-5-5"
 ESFORCO = "medium"           # chat analítico: bom equilíbrio entre profundidade e latência
@@ -36,7 +32,6 @@ MAX_TOKENS = 32000
 MAX_ITERACOES = 10           # limite de idas e vindas de ferramenta por pergunta
 MAX_LINHAS = 200             # linhas devolvidas ao modelo por consulta
 TIMEOUT_SQL_S = 15
-TABELAS = ["centros_distribuicao", "transportadoras", "clientes", "pedidos", "entregas"]
 
 # --------------------------------------------------------------------------- #
 # Base analítica local (DuckDB, somente leitura, sem acesso a arquivos/rede)
@@ -44,43 +39,23 @@ TABELAS = ["centros_distribuicao", "transportadoras", "clientes", "pedidos", "en
 
 
 class BaseAnalitica:
+    """Conexão DuckDB com a base da versão vigente; reabre quando a versão muda."""
+
     def __init__(self) -> None:
         self._con: duckdb.DuckDBPyConnection | None = None
-        self._carregado_em = 0.0
+        self._versao: str | None = None
         self._lock = threading.Lock()
-        self._dir = tempfile.mkdtemp(prefix="painel_duckdb_")
 
     def conexao(self) -> duckdb.DuckDBPyConnection:
         with self._lock:
-            if self._con is None or time.time() - self._carregado_em > data.CACHE_TTL_S:
-                self._con = self._construir()
-                self._carregado_em = time.time()
+            if self._con is None or snapshot.LEITOR.versao() != self._versao:
+                versao, arquivo = snapshot.LEITOR.arquivo_local(snapshot.ARQ_BASE)
+                con = duckdb.connect(str(arquivo), read_only=True)
+                con.execute("set enable_external_access = false")   # nada de read_csv('/etc/...'), http, attach
+                con.execute("set lock_configuration = true")        # e o modelo não pode religar
+                # a conexão anterior não é fechada: cursores em uso terminam nela
+                self._con, self._versao = con, versao
             return self._con
-
-    def _construir(self) -> duckdb.DuckDBPyConnection:
-        url = os.environ.get("SUPABASE_DB_URL")
-        if not url:
-            raise RuntimeError("Defina SUPABASE_DB_URL no .env.")
-        caminho = os.path.join(self._dir, f"base_{int(time.time())}.duckdb")
-        escrita = duckdb.connect(caminho)
-        with psycopg.connect(url, connect_timeout=15) as pg, pg.cursor() as cur:
-            for t in TABELAS:
-                cur.execute(f"select * from public.{t}")
-                cols = [c.name for c in cur.description]
-                rows = cur.fetchall()
-                df = pd.DataFrame(rows, columns=cols)
-                for c in df.columns:  # numeric do Postgres chega como Decimal
-                    if df[c].map(lambda v: isinstance(v, Decimal)).any():
-                        df[c] = pd.to_numeric(df[c], errors="coerce").astype(float)
-                escrita.register("_tmp", df)
-                escrita.execute(f"create table {t} as select * from _tmp")
-                escrita.unregister("_tmp")
-        escrita.close()
-
-        con = duckdb.connect(caminho, read_only=True)
-        con.execute("set enable_external_access = false")   # nada de read_csv('/etc/...'), http, attach
-        con.execute("set lock_configuration = true")        # e o modelo não pode religar
-        return con
 
 
 BASE = BaseAnalitica()
@@ -127,7 +102,7 @@ def executar_sql(sql: str) -> dict:
 
 
 def resumo_painel(periodo: str = "12m", regiao: str = "todas", segmento: str = "todos") -> dict:
-    p = data.painel(periodo, regiao, segmento)
+    p = snapshot.LEITOR.painel(periodo, regiao, segmento)
     enxuto = lambda k: {kk: vv for kk, vv in k.items() if kk not in ("spark",)}  # noqa: E731
     return {
         "periodo": p["periodo"],
@@ -259,7 +234,12 @@ def _rodar_ferramenta(nome: str, args: dict) -> tuple[str, bool, dict]:
             return r["erro"], True, {"erro": r["erro"]}
         return json.dumps(r, ensure_ascii=False, default=_json_default), False, \
             {"linhas": r["total_linhas_retornadas"], "colunas": r["colunas"][:8]}
-    r = resumo_painel(args["periodo"], args["regiao"], args["segmento"])
+    try:
+        r = resumo_painel(args["periodo"], args["regiao"], args["segmento"])
+    except KeyError:
+        msg = ("Recorte inexistente. regiao: 'todas', Sudeste, Sul, Nordeste, Centro-Oeste, Norte; "
+               "segmento: 'todos', Varejo, Atacado, E-commerce, Indústria, Farma (grafia exata).")
+        return msg, True, {"erro": msg}
     return json.dumps(r, ensure_ascii=False, default=_json_default), False, {"recorte": r["periodo"]["intervalo"]}
 
 
@@ -308,7 +288,7 @@ def conversar(conversa_id: str | None, mensagem: str, filtros: dict) -> Iterator
 
     periodo = filtros.get("periodo", "12m")
     try:
-        ini, fim = data.intervalo_periodo(periodo)
+        ini, fim = snapshot.LEITOR.manifesto()["intervalos"][periodo]
         datas = f" = pedidos de {ini} a {fim} (meses fechados)"
     except Exception:  # noqa: BLE001 — contexto é auxiliar; o agente segue sem as datas
         datas = ""

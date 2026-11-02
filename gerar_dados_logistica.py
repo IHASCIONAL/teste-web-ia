@@ -567,6 +567,8 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=42, help="semente aleatória para reprodutibilidade")
     ap.add_argument("--recriar", action="store_true", help="apaga e recria as 5 tabelas antes de carregar")
     ap.add_argument("--dry-run", action="store_true", help="só gera os dados e mostra o resumo, sem gravar")
+    ap.add_argument("--sem-snapshot", action="store_true",
+                    help="não publica o snapshot do painel depois da carga")
     args = ap.parse_args()
 
     fim = ontem
@@ -585,6 +587,13 @@ def main() -> None:
     if not db_url:
         sys.exit("\nDefina SUPABASE_DB_URL (veja .env.example).")
     gravar(dados, db_url, args.recriar)
+
+    if not args.sem_snapshot:
+        # o painel e o agente leem o snapshot, não o banco: publica a versão nova já
+        from dashboard import gerador
+        print("\nPublicando snapshot do painel...")
+        r = gerador.gerar()
+        print(f"Versão {r['versao']} publicada ({r['recortes']} recortes, {r['armazem']}).")
 
 
 if __name__ == "__main__":

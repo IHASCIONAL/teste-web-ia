@@ -1,0 +1,153 @@
+"""Gera e publica um snapshot versionado (ver `snapshot.py` para o layout).
+
+Fluxo:
+  1. abre UMA transação (repeatable read) no Supabase: assinatura, tabelas e fato
+     saem do mesmo instante do banco;
+  2. com `se_mudou=True`, compara a assinatura com a do ponteiro e para se nada mudou;
+  3. monta `base.duckdb` (agente) e calcula o painel de todos os recortes;
+  4. grava os arquivos da versão e, por último, o ponteiro.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import logging
+import tempfile
+import time
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
+
+import duckdb
+import numpy as np
+import pandas as pd
+import psycopg
+
+from . import data, snapshot
+
+log = logging.getLogger(__name__)
+
+TABELAS = ["centros_distribuicao", "transportadoras", "clientes", "pedidos", "entregas"]
+
+ASSINATURA_SQL = """
+select
+    (select count(*) from public.pedidos)                as pedidos,
+    (select max(data_pedido) from public.pedidos)        as ultimo_pedido,
+    (select count(*) from public.entregas)               as entregas,
+    (select count(*) from public.clientes)               as clientes,
+    (select count(*) from public.transportadoras)        as transportadoras,
+    (select count(*) from public.centros_distribuicao)   as centros_distribuicao,
+    (select coalesce(sum(valor_mercadoria), 0) from public.pedidos)   as soma_valor,
+    (select coalesce(sum(custo_frete), 0) from public.entregas)       as soma_frete
+"""
+
+
+def _json_padrao(v):
+    if isinstance(v, (np.integer, np.floating, np.bool_)):
+        return v.item()
+    if isinstance(v, (datetime, date, pd.Timestamp)):
+        return v.isoformat()
+    if isinstance(v, Decimal):
+        return str(v)
+    raise TypeError(f"Tipo não serializável no snapshot: {type(v).__name__}")
+
+
+def _assinatura(conn: psycopg.Connection) -> dict:
+    with conn.cursor() as cur:
+        cur.execute(ASSINATURA_SQL)
+        linha = cur.fetchone()
+        cols = [c.name for c in cur.description]
+    # Decimal/datetime → texto: comparação exata e serializável no ponteiro
+    return {k: (v.isoformat() if isinstance(v, (datetime, date)) else str(v)) for k, v in zip(cols, linha)}
+
+
+def _ler_tabelas(conn: psycopg.Connection) -> dict[str, pd.DataFrame]:
+    tabelas = {}
+    with conn.cursor() as cur:
+        for t in TABELAS:
+            cur.execute(f"select * from public.{t}")
+            cols = [c.name for c in cur.description]
+            df = pd.DataFrame(cur.fetchall(), columns=cols)
+            for c in df.columns:  # numeric do Postgres chega como Decimal
+                if df[c].map(lambda v: isinstance(v, Decimal)).any():
+                    df[c] = pd.to_numeric(df[c], errors="coerce").astype(float)
+            tabelas[t] = df
+    return tabelas
+
+
+def _montar_duckdb(tabelas: dict[str, pd.DataFrame], destino: Path) -> None:
+    con = duckdb.connect(str(destino))
+    try:
+        for t, df in tabelas.items():
+            con.register("_tmp", df)
+            con.execute(f"create table {t} as select * from _tmp")
+            con.unregister("_tmp")
+        con.execute("checkpoint")
+    finally:
+        con.close()
+
+
+def gerar(armazem: snapshot.Armazem | None = None, *, se_mudou: bool = False) -> dict:
+    """Publica uma nova versão. Devolve um resumo (inclui `publicado: bool`)."""
+    armazem = armazem or snapshot.armazem_padrao()
+    t0 = time.monotonic()
+
+    anterior = armazem.ler(snapshot.PONTEIRO)
+    anterior = json.loads(anterior) if anterior else None
+
+    with data.conectar() as conn:
+        conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        conn.read_only = True
+        assinatura = _assinatura(conn)
+        if se_mudou and anterior and anterior.get("assinatura") == assinatura:
+            log.info("Banco sem mudanças desde a versão %s; nada a fazer.", anterior["versao"])
+            return {"publicado": False, "versao": anterior["versao"], "motivo": "sem mudanças",
+                    "segundos": round(time.monotonic() - t0, 1)}
+        tabelas = _ler_tabelas(conn)
+        fato = data.carregar_fato(conn)
+    t_banco = time.monotonic() - t0
+
+    gerado_em = pd.Timestamp.now(tz="UTC").floor("s")
+    versao = gerado_em.strftime("%Y%m%dT%H%M%SZ")
+    base = data.preparar(fato)
+
+    recortes = {}
+    for periodo, regiao, segmento in data.recortes(base):
+        p = data.painel(base, gerado_em, periodo, regiao, segmento)
+        p["versao_dados"] = versao
+        recortes[snapshot.chave_recorte(periodo, regiao, segmento)] = p
+    t_calculo = time.monotonic() - t0 - t_banco
+
+    pacote = gzip.compress(json.dumps({"versao": versao, "recortes": recortes},
+                                      ensure_ascii=False, default=_json_padrao,
+                                      allow_nan=False).encode(), mtime=0)
+
+    with tempfile.TemporaryDirectory(prefix="snapshot_") as tmp:
+        arq = Path(tmp) / snapshot.ARQ_BASE
+        _montar_duckdb(tabelas, arq)
+        base_duckdb = arq.read_bytes()
+
+    manifesto = {
+        "versao": versao,
+        "gerado_em": gerado_em.isoformat(),
+        "dados_ate": base["data_pedido"].max().date().isoformat(),
+        "assinatura": assinatura,
+        "intervalos": {p: data.intervalo_periodo(base, p) for p in data.PERIODOS},
+        "recortes": len(recortes),
+        "arquivos": {snapshot.ARQ_PAINEL: len(pacote), snapshot.ARQ_BASE: len(base_duckdb)},
+    }
+
+    armazem.gravar(snapshot.caminho(versao, snapshot.ARQ_PAINEL), pacote,
+                   imutavel=True, tipo="application/gzip")
+    armazem.gravar(snapshot.caminho(versao, snapshot.ARQ_BASE), base_duckdb,
+                   imutavel=True, tipo="application/octet-stream")
+    # por último: só agora a versão nova fica visível
+    armazem.gravar(snapshot.PONTEIRO, json.dumps(manifesto, ensure_ascii=False, indent=2).encode(),
+                   imutavel=False, tipo="application/json")
+
+    return {"publicado": True, "versao": versao, "armazem": armazem.nome,
+            "anterior": anterior["versao"] if anterior else None,
+            "recortes": len(recortes), "bytes": manifesto["arquivos"],
+            "segundos": {"banco": round(t_banco, 1), "calculo": round(t_calculo, 1),
+                         "total": round(time.monotonic() - t0, 1)}}
