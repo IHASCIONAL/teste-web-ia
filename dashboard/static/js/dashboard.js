@@ -51,6 +51,7 @@
   const qs = new URLSearchParams(location.search);
   const state = { periodo: qs.get("periodo") || "12m", regiao: qs.get("regiao") || "todas", segmento: qs.get("segmento") || "todos" };
   let payload = null, reqId = 0;
+  window.painelFiltros = () => ({ ...state });   // o agente de IA usa o recorte da tela
 
   async function carregar() {
     const id = ++reqId;

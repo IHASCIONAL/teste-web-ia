@@ -147,7 +147,36 @@
 
 <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
 
+<!-- Agente de IA -->
+<button id="agente-abrir" class="agente-fab" type="button" aria-controls="agente" aria-expanded="false">
+  <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2l1.6 4.4L16 8l-4.4 1.6L10 14l-1.6-4.4L4 8l4.4-1.6z" fill="currentColor"/><path d="M15.5 12.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" fill="currentColor"/></svg>
+  <span>Pergunte aos dados</span>
+</button>
+<aside id="agente" class="agente" aria-label="Agente de IA" hidden>
+  <header class="agente-topo">
+    <div>
+      <h2>Analista de IA</h2>
+      <p class="muted">Claude · consulta a base em tempo real</p>
+    </div>
+    <div class="agente-acoes">
+      <button id="agente-nova" class="btn-ghost" type="button">Nova conversa</button>
+      <button id="agente-fechar" class="btn-ghost btn-icone" type="button" aria-label="Fechar">✕</button>
+    </div>
+  </header>
+  <div id="agente-msgs" class="agente-msgs" aria-live="polite"></div>
+  <form id="agente-form" class="agente-form">
+    <textarea id="agente-input" rows="1" maxlength="4000" placeholder="Pergunte sobre os dados…" aria-label="Pergunta para o agente"></textarea>
+    <button type="submit" class="agente-enviar" aria-label="Enviar">
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h10M8 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+  </form>
+  <p class="agente-aviso muted">Respostas geradas por IA a partir dos dados. Confira números críticos antes de decidir.</p>
+</aside>
+
 <script src="{{ url_for('static', filename='js/charts.js') }}"></script>
 <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+<script src="{{ url_for('static', filename='js/agente.js') }}"></script>
 </body>
 </html>

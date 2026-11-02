@@ -189,6 +189,15 @@ def _janela(df: pd.DataFrame, periodo: str) -> Janela:
 # Montagem do payload
 # --------------------------------------------------------------------------- #
 
+def intervalo_periodo(periodo: str) -> tuple[str, str]:
+    """Datas (inclusive) de pedido que o painel usa para o período, em ISO."""
+    base, _ = STORE.get()
+    j = _janela(base, periodo if periodo in PERIODOS else "12m")
+    ini = pd.Timestamp(year=j.inicio // 12, month=j.inicio % 12 + 1, day=1)
+    fim = pd.Timestamp(year=j.fim // 12, month=j.fim % 12 + 1, day=1) + pd.offsets.MonthEnd(0)
+    return ini.date().isoformat(), fim.date().isoformat()
+
+
 def painel(periodo: str = "12m", regiao: str = "todas", segmento: str = "todos") -> dict:
     base, carregado_em = STORE.get()
     if periodo not in PERIODOS:
@@ -426,7 +435,7 @@ def _insights(cur: pd.DataFrame, atual: dict) -> list[dict]:
                 "sev": "critical" if otd_r - otd_p > 0.08 else "serious",
                 "titulo": "A operação não aguenta o pico de Black Friday e Natal",
                 "texto": (f"Entre 20/nov e 22/dez o OTD cai para {_pct(otd_p)} (vs {_pct(otd_r)} no restante), "
-                          f"enquanto o custo médio por entrega sobe {_pct(c_p / c_r - 1, 0)}. "
+                          f"enquanto o custo médio por entrega {'sobe' if c_p >= c_r else 'cai'} {_pct(abs(c_p / c_r - 1), 0)}. "
                           f"O pico concentra {_pct(len(pico) / len(fin), 0)} das entregas do período."),
                 "acao": "Contratar capacidade extra de expedição e frota com antecedência de 60 dias.",
             })

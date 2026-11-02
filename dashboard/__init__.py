@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from dotenv import load_dotenv
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request, stream_with_context
 
-from . import data
+from . import agente, data
 
 
 def create_app() -> Flask:
@@ -30,6 +30,18 @@ def create_app() -> Flask:
             app.logger.exception("Falha ao montar o painel")
             return jsonify({"erro": str(exc)}), 500
         return jsonify(payload)
+
+    @app.post("/api/agente")
+    def api_agente():
+        corpo = request.get_json(silent=True) or {}
+        mensagem = (corpo.get("mensagem") or "").strip()
+        if not mensagem:
+            return jsonify({"erro": "Mensagem vazia."}), 400
+        if len(mensagem) > 4000:
+            return jsonify({"erro": "Mensagem longa demais (máx. 4.000 caracteres)."}), 400
+        gen = agente.conversar(corpo.get("conversa_id"), mensagem, corpo.get("filtros") or {})
+        return Response(stream_with_context(gen), mimetype="text/event-stream",
+                        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.get("/healthz")
     def healthz():
