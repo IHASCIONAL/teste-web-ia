@@ -13,8 +13,7 @@ simultâneos, sem consultas desnecessárias ao banco nem chamadas desnecessária
 
 ## Guia para o próximo agente (leia primeiro)
 
-**Próximo passo:** F6 (variáveis de ambiente na Vercel e deploy de preview). Pendente do usuário: trocar `vercel` por
-`vercel-blob` (bloqueado pelo modo automático, ver F5).
+**Próximo passo:** F6 (variáveis de ambiente na Vercel e deploy de preview), após o usuário confirmar.
 O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Projeto Vercel já vinculado (`.vercel/`). Não pule fases sem combinar com o usuário. Ele conversa em português; responda em português.
 
 ### Mapa do código
@@ -48,7 +47,7 @@ O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Proj
 - Vercel: projeto `teste-web-ia` (`prj_PX8c5nJtlAKtZ3GsuwqlGIvitz0t`), time `team_v7W0bcH4EWPEWAWQthHbFr09`,
   Blob privado `painel-snapshot` em `iad1` (mesma região do Supabase, us-east-1).
   Carregue com `load_dotenv(".env")` (passe o caminho: `load_dotenv()` sem argumento falha quando o script vem de stdin).
-- Dependências via `uv` (`pyproject.toml`): flask, pandas, psycopg, python-dotenv, anthropic **2.3.0**, duckdb **2.0.0**, vercel **0.12.1** (SDK Python do Blob: `vercel.blob.sync`), pyarrow.
+- Dependências via `uv` (`pyproject.toml`): flask, pandas, psycopg, python-dotenv, anthropic **2.3.0**, duckdb **2.0.0**, vercel-blob **0.5.0** (`vercel.blob.sync`). Não reinstale o pacote `vercel` inteiro: ele empurra o build para o modo de instalação tardia.
 - Vercel CLI 65.9.0 logada como `ihascional`; plugin `vercel@claude-plugins-official` instalado (skills `vercel:*`).
 
 ### Skills a carregar antes de cada tipo de tarefa
@@ -276,10 +275,10 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 - [x] **Tempo máximo da função:** `maxDuration: 300` (máximo do Hobby) para a função única do Flask (`app.py`), o que
       cobre o agente (20–60 s) e o job do Cron (~80 s). Streaming na Vercel: testar na F6 (`supportsResponseStreaming: true` no build).
 - [x] **Tamanho do pacote:** `vercel build` local passou (Python 3.12). `pyarrow` (162 MB, sem uso) removido.
-      Dependências somam ~249 MB e a Vercel entrou no modo "optimizing dependencies": empacota só duckdb/pandas/numpy/cbor2
-      (~170 MB) e leva um `uv` para instalar o resto. **Medir a partida a frio no preview (F6).**
-  - [ ] Trocar `vercel` (pacote guarda-chuva: Queue, Sandbox, Workflow, `zstandard` 23 MB, `cryptography` 15 MB) por
-        `vercel-blob`, o único usado. **Bloqueado pelo modo automático (instalar pacote externo): precisa do usuário.**
+  - [x] `vercel` (guarda-chuva: Queue, Sandbox, Workflow, `zstandard`, `cryptography`) trocado por `vercel-blob`
+        (feito pelo usuário; o modo automático bloqueia instalar pacote externo). Dependências locais: 461 → 254 MB.
+        Com isso o build saiu do modo "optimizing dependencies" (que instalava parte das dependências na partida a frio):
+        agora tudo vai empacotado. Conferido: sem `.env*` no pacote.
 - [x] `debug=True` e `0.0.0.0` só existem no `if __name__ == "__main__"` do `app.py` (a Vercel importa `app`).
       Caches em memória restantes só guardam dados imutáveis por versão (painel, fichas, textos): seguros em serverless.
 - [x] Entrada Flask: `app.py` exporta `app`; `vercel.json` com `maxDuration`, `excludeFiles` e o Cron.
