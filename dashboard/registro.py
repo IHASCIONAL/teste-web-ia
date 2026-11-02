@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import uuid
 
+import psycopg
 from psycopg.types.json import Jsonb
 
 from . import data
@@ -27,23 +28,23 @@ def uuid_valido(v) -> str | None:
         return None
 
 
-def registrar(sessao: str, pergunta: str, filtros: dict, info: dict) -> str:
+def registrar(conn: psycopg.Connection, sessao: str, conversa_id: str | None, pergunta: str,
+              filtros: dict, info: dict) -> str:
     """Grava uma interação e devolve o id (o navegador usa para avaliar)."""
     filtros = {k: str(filtros[k]) for k in ("periodo", "regiao", "segmento") if k in filtros}
-    with data.conectar() as conn:
-        linha = conn.execute(
-            """
-            insert into public.agente_interacoes
-              (sessao_anonima, pergunta, origem, pergunta_catalogo_id, fonte, filtros, versao_dados,
-               modelo, duracao_ms, n_consultas, tokens_entrada, tokens_saida, resposta, erro)
-            values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            returning id
-            """,
-            (sessao, pergunta, info["origem"], info.get("pergunta_catalogo_id"), info.get("fonte"),
-             Jsonb(filtros), info.get("versao_dados"), info.get("modelo"), info.get("duracao_ms"),
-             info.get("n_consultas", 0), info.get("tokens_entrada"), info.get("tokens_saida"),
-             info.get("resposta") or None, info.get("erro")),
-        ).fetchone()
+    linha = conn.execute(
+        """
+        insert into public.agente_interacoes
+          (sessao_anonima, conversa_id, pergunta, origem, pergunta_catalogo_id, fonte, filtros,
+           versao_dados, modelo, duracao_ms, n_consultas, tokens_entrada, tokens_saida, resposta, erro)
+        values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        returning id
+        """,
+        (sessao, conversa_id, pergunta, info["origem"], info.get("pergunta_catalogo_id"), info.get("fonte"),
+         Jsonb(filtros), info.get("versao_dados"), info.get("modelo"), info.get("duracao_ms"),
+         info.get("n_consultas", 0), info.get("tokens_entrada"), info.get("tokens_saida"),
+         info.get("resposta") or None, info.get("erro")),
+    ).fetchone()
     return str(linha[0])
 
 

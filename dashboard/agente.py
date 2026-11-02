@@ -6,8 +6,9 @@ Ferramentas:
   resumo_painel  — o mesmo payload que o painel serve (snapshot pré-calculado), para
                    que o agente use exatamente os números que o executivo está vendo.
 
-A conversa fica em memória no servidor (append-only), e cada turno é transmitido
-ao navegador via Server-Sent Events.
+A conversa fica no Supabase (`conversas.py`, append-only), para que qualquer instância
+serverless continue de onde a anterior parou; cada turno é transmitido ao navegador via
+Server-Sent Events.
 """
 
 from __future__ import annotations
@@ -18,7 +19,6 @@ import os
 import threading
 import time
 import uuid
-from collections import OrderedDict
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Iterator
@@ -26,7 +26,7 @@ from typing import Iterator
 import anthropic
 import duckdb
 
-from . import catalogo, data, registro, respostas, snapshot
+from . import catalogo, conversas, data, registro, respostas, snapshot
 
 log = logging.getLogger(__name__)
 
@@ -247,38 +247,6 @@ def _rodar_ferramenta(nome: str, args: dict) -> tuple[str, bool, dict]:
     return json.dumps(r, ensure_ascii=False, default=_json_default), False, {"recorte": r["periodo"]["intervalo"]}
 
 
-# --------------------------------------------------------------------------- #
-# Conversas (memória do servidor, append-only)
-# --------------------------------------------------------------------------- #
-
-class Conversas:
-    def __init__(self, maximo: int = 200) -> None:
-        self._d: OrderedDict[str, list] = OrderedDict()
-        self._notas: dict[str, list[str]] = {}     # respostas prontas ainda não vistas pelo agente
-        self._lock = threading.Lock()
-        self._max = maximo
-
-    def obter(self, cid: str | None) -> tuple[str, list]:
-        with self._lock:
-            if not cid or cid not in self._d:
-                cid = uuid.uuid4().hex
-                self._d[cid] = []
-            self._d.move_to_end(cid)
-            while len(self._d) > self._max:
-                velho, _ = self._d.popitem(last=False)
-                self._notas.pop(velho, None)
-            return cid, self._d[cid]
-
-    def anotar(self, cid: str, nota: str) -> None:
-        with self._lock:
-            self._notas.setdefault(cid, []).append(nota)
-
-    def retirar_notas(self, cid: str) -> list[str]:
-        with self._lock:
-            return self._notas.pop(cid, [])
-
-
-CONVERSAS = Conversas()
 _cliente: anthropic.Anthropic | None = None
 
 
@@ -295,7 +263,8 @@ def _sse(evento: str, payload: dict) -> str:
     return f"event: {evento}\ndata: {json.dumps(payload, ensure_ascii=False, default=_json_default)}\n\n"
 
 
-def _resposta_pronta(cid: str, mensagem: str, pid: str, filtros: dict, info: dict) -> Iterator[str]:
+def _resposta_pronta(conv: conversas.Conversa, mensagem: str, pid: str, filtros: dict,
+                     info: dict) -> Iterator[str]:
     """Tenta responder pelo catálogo. Emite 'pronta' e devolve True, ou devolve False."""
     try:
         r = respostas.RESPOSTAS.obter(pid, filtros.get("periodo", "12m"),
@@ -309,7 +278,7 @@ def _resposta_pronta(cid: str, mensagem: str, pid: str, filtros: dict, info: dic
         return False
     # o agente não vê esta troca no histórico (append-only, sem turno sintético):
     # ela vai como contexto na próxima pergunta livre desta conversa
-    CONVERSAS.anotar(cid, f"Pergunta: {mensagem}\nResposta automática ({r['recorte']}):\n{r['texto']}")
+    conv.anotar(f"Pergunta: {mensagem}\nResposta automática ({r['recorte']}):\n{r['texto']}")
     info.update(origem="catalogo", fonte=r["fonte"], versao_dados=r["versao_dados"], resposta=r["texto"],
                 modelo=r.get("modelo"))
     if r["fonte"] == "gerada":                        # só conta tokens gastos nesta requisição
@@ -323,27 +292,37 @@ def conversar(conversa_id: str | None, mensagem: str, filtros: dict, *, sessao: 
               pergunta_id: str | None = None, forcar_agente: bool = False) -> Iterator[str]:
     """Gera eventos SSE: inicio, status, pronta, texto, ferramenta, resultado, fim, erro.
 
-    Ao terminar, grava a interação (F4) e manda o id no evento 'fim', para o
-    navegador poder avaliar a resposta. Sem `sessao`, nada é gravado.
+    Abre a conversa no Supabase, responde (catálogo ou agente) e, no fim, numa só
+    conexão, acrescenta as mensagens novas e grava a interação (F4). O id da interação
+    vai no evento 'fim' para o navegador poder avaliar. Sem `sessao` do navegador, a
+    conversa vale só para esta mensagem e nada é registrado.
     """
-    cid, historico = CONVERSAS.obter(conversa_id)
-    yield _sse("inicio", {"conversa_id": cid})
+    dono = sessao or str(uuid.uuid4())
+    try:
+        conv = conversas.abrir(conversa_id, dono)
+    except Exception:  # noqa: BLE001
+        log.exception("Falha ao abrir a conversa")
+        yield _sse("erro", {"mensagem": "Não foi possível abrir a conversa. Tente novamente."})
+        return
+    yield _sse("inicio", {"conversa_id": conv.id})
     info: dict = {"origem": "agente", "n_consultas": 0, "erro": None, "ok": False}
     t0 = time.monotonic()
-    yield from _executar(cid, historico, mensagem, filtros, pergunta_id, forcar_agente, info)
+    yield from _executar(conv, mensagem, filtros, pergunta_id, forcar_agente, info)
     info["duracao_ms"] = int((time.monotonic() - t0) * 1000)
 
     interacao_id = None
-    if sessao:
-        try:
-            interacao_id = registro.registrar(sessao, mensagem, filtros, info)
-        except Exception:  # noqa: BLE001 — sem registro a resposta segue, só não é avaliável
-            log.exception("Falha ao registrar a interação")
+    try:
+        with data.conectar() as conn:
+            conversas.salvar(conv, conn)
+            if sessao:
+                interacao_id = registro.registrar(conn, sessao, conv.id, mensagem, filtros, info)
+    except Exception:  # noqa: BLE001 — a resposta já saiu; perde-se o histórico deste turno
+        log.exception("Falha ao gravar conversa/interação")
     if info["ok"]:
-        yield _sse("fim", {"conversa_id": cid, "interacao_id": interacao_id})
+        yield _sse("fim", {"conversa_id": conv.id, "interacao_id": interacao_id})
 
 
-def _executar(cid: str, historico: list, mensagem: str, filtros: dict, pergunta_id: str | None,
+def _executar(conv: conversas.Conversa, mensagem: str, filtros: dict, pergunta_id: str | None,
               forcar_agente: bool, info: dict) -> Iterator[str]:
     """Catálogo primeiro, depois o agente. Preenche `info`; ok=True quando respondeu."""
     def falhar(msg: str) -> str:
@@ -355,13 +334,14 @@ def _executar(cid: str, historico: list, mensagem: str, filtros: dict, pergunta_
         if pid:
             info["pergunta_catalogo_id"] = pid
             yield _sse("status", {"texto": "Buscando resposta pronta…"})
-            if (yield from _resposta_pronta(cid, mensagem, pid, filtros, info)):
+            if (yield from _resposta_pronta(conv, mensagem, pid, filtros, info)):
                 info["ok"] = True
                 return
             info["fonte"] = "encaminhada"               # catálogo não respondeu: vai ao agente
             yield _sse("status", {"texto": "Encaminhando ao analista…"})
 
-    notas = CONVERSAS.retirar_notas(cid)
+    historico = conv.mensagens
+    notas = conv.retirar_notas()
     periodo = filtros.get("periodo", "12m")
     try:
         m = snapshot.LEITOR.manifesto()

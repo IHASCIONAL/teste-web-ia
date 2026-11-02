@@ -13,8 +13,8 @@ simultâneos, sem consultas desnecessárias ao banco nem chamadas desnecessária
 
 ## Guia para o próximo agente (leia primeiro)
 
-**Próximo passo:** F5 (adaptar para serverless). A tabela `agente_conversas` já existe (migration da F4); falta o código que a usa
-(e preencher `agente_interacoes.conversa_id`, hoje nulo).
+**Próximo passo:** F6 (variáveis de ambiente na Vercel e deploy de preview). Pendente do usuário: trocar `vercel` por
+`vercel-blob` (bloqueado pelo modo automático, ver F5).
 O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Projeto Vercel já vinculado (`.vercel/`). Não pule fases sem combinar com o usuário. Ele conversa em português; responda em português.
 
 ### Mapa do código
@@ -28,6 +28,7 @@ O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Proj
 | `jobs/gerar_snapshot.py` | CLI do gerador: `uv run jobs/gerar_snapshot.py [--se-mudou] [--armazem local\|blob]` |
 | `dashboard/catalogo.py` | 15 perguntas do catálogo (id, texto, variações, `destaque`), a função de **ficha** de cada uma (números já formatados em pt-BR; `sem_dados` quando o recorte não responde) e `reconhecer()` (nível 2) |
 | `dashboard/respostas.py` | Resposta pronta: memória → Blob (`versoes/<v>/respostas/...`) → Claude a partir da ficha; `numeros_invalidos()` recusa número fora da ficha (1 nova tentativa, depois agente); `pre_gerar()` do recorte padrão |
+| `dashboard/conversas.py` | Conversas no Supabase (`agente_conversas`): `abrir()` (1 leitura) e `salvar()` (acrescenta as mensagens novas, mesma regra de serialização do SDK) |
 | `dashboard/registro.py` | Grava `agente_interacoes` (toda pergunta) e `agente_avaliacoes` (nota 0–10, só a sessão que perguntou; limite de 100/h por sessão) |
 | `supabase/migrations/` | SQL das migrations aplicadas (fonte da verdade do esquema novo) |
 | `docs/consultas_qualidade.sql` | Consultas de revisão: resumo mensal, distribuição das notas, fila de nota ≤ 6, candidatas ao catálogo |
@@ -77,6 +78,9 @@ O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Proj
   `uv run jobs/gerar_snapshot.py` (sem `--se-mudou` quando só o cálculo mudou, porque a assinatura do banco é a mesma).
 - **Mudou uma ficha ou pergunta em `catalogo.py`?** Gere uma versão nova (`uv run jobs/gerar_snapshot.py`): fichas e
   textos ficam presos à versão. Cada versão nova custa ~15 chamadas de IA (recorte padrão); `--sem-textos` evita.
+- **`vercel build` local ignora o `.vercelignore`** e colocaria `.env`/`.env.local` no pacote. O `excludeFiles` em
+  `vercel.json` impede isso; **nunca** use `vercel deploy --prebuilt` sem conferir `filePathMap` em `.vc-config.json`.
+- Testar como serverless: suba duas instâncias (`PORT=5000` e `PORT=5001`) e alterne as mensagens da mesma conversa.
 - **`pkill -f app.py` mata o próprio shell** (o padrão casa com o comando). Use `fuser -k 5000/tcp`.
 - SDK Python do Blob: `get_blob` não tem `use_cache`; o ponteiro é gravado com `cache_control_max_age=60`.
 
@@ -260,16 +264,26 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 
 ## F5 — Adaptar o app para serverless (Vercel)
 
-- [ ] **Conversas fora da memória:** persistir o histórico do agente (sem perder os blocos de pensamento,
-      que precisam ser reenviados como vieram) em Postgres (`agente_conversas`) ou Redis (Upstash, via Vercel Marketplace).
-- [ ] **Conexão com o Supabase:** usar o *transaction pooler* (porta 6543) e desligar prepared statements
-      no psycopg (`prepare_threshold=None`), porque cada instância serverless abre conexões curtas.
-- [ ] **Tempo máximo da função:** o agente leva de 20 a 60 s e responde em streaming (SSE). Configurar `maxDuration`
-      do endpoint `/api/agente` e testar o streaming na Vercel.
-- [ ] **Tamanho do pacote:** pandas + numpy + duckdb + anthropic precisam caber no limite de função Python da Vercel.
-      Medir; se estourar, mover o cálculo pesado para o job da F2 e deixar a função só lendo resultados prontos.
-- [ ] Remover dependências de processo longo: `debug=True`, servidor em `0.0.0.0` e cache só em memória (o `app.py` local continua igual).
-- [ ] Entrada Flask compatível com a Vercel (exportar `app` WSGI) + `vercel.json` se precisar de rotas ou `maxDuration`.
+- [x] **Conversas fora da memória:** `dashboard/conversas.py` no Supabase (`agente_conversas`). Por turno: 1 leitura
+      ao abrir e 1 escrita no fim (mesma conexão do registro da F4, que agora preenche `conversa_id`). Serialização
+      igual à do SDK (`model_dump(exclude_unset, mode="json", by_alias, exclude=__api_exclude__)`).
+      Testado com **duas instâncias** alternando 3 mensagens: nota do catálogo chegou ao agente na outra instância, e o
+      histórico com 3 blocos de pensamento (assinados) voltou do banco e foi aceito pela API.
+      Conversa de outra sessão não abre (vira conversa nova).
+- [x] **Conexão com o Supabase:** `prepare_threshold=None` em `data.conectar()`. Testado no *transaction pooler* (6543):
+      conversa, registro, avaliação e o job de snapshot (transação `repeatable read`) funcionam.
+      Na Vercel, `SUPABASE_DB_URL` deve usar a porta **6543** (F6).
+- [x] **Tempo máximo da função:** `maxDuration: 300` (máximo do Hobby) para a função única do Flask (`app.py`), o que
+      cobre o agente (20–60 s) e o job do Cron (~80 s). Streaming na Vercel: testar na F6 (`supportsResponseStreaming: true` no build).
+- [x] **Tamanho do pacote:** `vercel build` local passou (Python 3.12). `pyarrow` (162 MB, sem uso) removido.
+      Dependências somam ~249 MB e a Vercel entrou no modo "optimizing dependencies": empacota só duckdb/pandas/numpy/cbor2
+      (~170 MB) e leva um `uv` para instalar o resto. **Medir a partida a frio no preview (F6).**
+  - [ ] Trocar `vercel` (pacote guarda-chuva: Queue, Sandbox, Workflow, `zstandard` 23 MB, `cryptography` 15 MB) por
+        `vercel-blob`, o único usado. **Bloqueado pelo modo automático (instalar pacote externo): precisa do usuário.**
+- [x] `debug=True` e `0.0.0.0` só existem no `if __name__ == "__main__"` do `app.py` (a Vercel importa `app`).
+      Caches em memória restantes só guardam dados imutáveis por versão (painel, fichas, textos): seguros em serverless.
+- [x] Entrada Flask: `app.py` exporta `app`; `vercel.json` com `maxDuration`, `excludeFiles` e o Cron.
+      `excludeFiles` tira `.env*`, `.claude/`, `.snapshot/`, docs, migrations e scripts do pacote (conferido no build).
 
 ---
 
@@ -335,4 +349,6 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 | 02/11/2026 | Conversas do agente no Supabase (`agente_conversas`, jsonb append-only) | Decisão do usuário; evita serviço extra (Redis) |
 | 02/11/2026 | Ids `uuid` aleatórios (v4) nas tabelas novas | Ids vão ao navegador e não podem ser adivinháveis; PG 17 não tem `uuidv7()` e o volume é pequeno |
 | 02/11/2026 | Interação gravada no fim do stream; `interacao_id` só no evento `fim` | Avaliação só existe para o que foi gravado; falha no registro não derruba a resposta |
+| 02/11/2026 | Uma função só (Flask) com `maxDuration` 300 s | Hobby: 300 s é o máximo; cobre agente e Cron sem dividir o app |
+| 02/11/2026 | `excludeFiles` explícito para `.env*` | O build local não respeita o `.vercelignore`; defesa em profundidade contra vazar segredos |
 | 02/11/2026 | Guardar pergunta + nota 0–10 + comentário, sem identificação | Necessário para medir qualidade e evoluir o catálogo; anonimizado por LGPD |

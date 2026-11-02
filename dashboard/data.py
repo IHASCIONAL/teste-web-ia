@@ -68,7 +68,9 @@ def conectar() -> psycopg.Connection:
     url = os.environ.get("SUPABASE_DB_URL")
     if not url:
         raise RuntimeError("Defina SUPABASE_DB_URL no .env (veja .env.example).")
-    return psycopg.connect(url, connect_timeout=15)
+    # prepare_threshold=None: o pooler do Supabase em modo transação (porta 6543, usado na
+    # Vercel) não aceita prepared statements; no modo sessão (5432) também funciona.
+    return psycopg.connect(url, connect_timeout=15, prepare_threshold=None)
 
 
 def carregar_fato(conn: psycopg.Connection) -> pd.DataFrame:
