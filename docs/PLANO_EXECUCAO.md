@@ -13,7 +13,7 @@ simultâneos, sem consultas desnecessárias ao banco nem chamadas desnecessária
 
 ## Guia para o próximo agente (leia primeiro)
 
-**Próximo passo:** F6 (variáveis de ambiente na Vercel e deploy de preview), após o usuário confirmar.
+**Próximo passo:** deploy de **produção** (F6), só com aprovação explícita do usuário (pendência #6). Depois, F7.
 O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Projeto Vercel já vinculado (`.vercel/`). Não pule fases sem combinar com o usuário. Ele conversa em português; responda em português.
 
 ### Mapa do código
@@ -80,6 +80,11 @@ O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Proj
 - **`vercel build` local ignora o `.vercelignore`** e colocaria `.env`/`.env.local` no pacote. O `excludeFiles` em
   `vercel.json` impede isso; **nunca** use `vercel deploy --prebuilt` sem conferir `filePathMap` em `.vc-config.json`.
 - Testar como serverless: suba duas instâncias (`PORT=5000` e `PORT=5001`) e alterne as mensagens da mesma conversa.
+- **Gravar segredos na Vercel (`vercel env add`) é bloqueado pelo modo automático.** Gere um script sem segredos
+  que leia o `.env` e peça ao usuário para rodá-lo com `!`. Na CLI 65.9 a sintaxe é
+  `vercel env add NOME --environment production,preview --sensitive --yes < arquivo` (o formato posicional falha).
+- Previews têm Deployment Protection: teste a API com `vercel curl <caminho> --deployment <url> -- <args do curl>`;
+  para o navegador, gere link temporário com o MCP `get_access_to_vercel_url` (vale 23 h, qualquer um com a URL acessa).
 - **`pkill -f app.py` mata o próprio shell** (o padrão casa com o comando). Use `fuser -k 5000/tcp`.
 - SDK Python do Blob: `get_blob` não tem `use_cache`; o ponteiro é gravado com `cache_control_max_age=60`.
 
@@ -289,18 +294,22 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 ## F6 — Variáveis de ambiente, deploy e verificação na Vercel
 
 - [x] `vercel link`: feito na F2 (projeto `teste-web-ia`), junto com a loja Blob `painel-snapshot` conectada a todos os ambientes.
-- [ ] Variáveis de ambiente (Production e Preview), **sem colar valores em logs ou no Git**:
-  - `SUPABASE_DB_URL` (transaction pooler, ver F5);
+- [x] Variáveis de ambiente (Production e Preview, tipo *sensitive*), cadastradas pelo usuário via script em 02/11:
+  - `SUPABASE_DB_URL` (transaction pooler, porta 6543);
   - `ANTHROPIC_API_KEY`;
-  - ~~`BLOB_READ_WRITE_TOKEN`~~ já criada pela conexão da loja Blob (F2);
-  - `CRON_SECRET` (protege o endpoint do Cron, F2);
-  - Redis/Upstash, se for a escolha da F5.
-- [ ] Deploy de **preview** e testes de fumaça:
-  - painel carrega nos 5 períodos, com filtro de região e de segmento;
-  - pergunta do catálogo responde na hora, com cabeçalho de versão;
-  - pergunta livre aciona o agente e o streaming chega ao navegador;
-  - avaliação 0–10 + comentário grava nas tabelas da F4;
-  - tema escuro e mobile (390 px) sem rolagem horizontal.
+  - `BLOB_READ_WRITE_TOKEN` (criada pela conexão da loja Blob, F2);
+  - `CRON_SECRET` (gerado aleatoriamente; ninguém precisa conhecer o valor).
+- [x] Deploy de **preview** (`teste-web-bjgep7f7e-ihascionals-projects.vercel.app`, commit `9306794`) e testes de fumaça:
+  - [x] painel nos 5 períodos, com filtro de região e de segmento: 200 em 0,3–0,8 s; `ETag` = versão; CDN `x-vercel-cache: HIT`;
+        recorte inválido 400; `/healthz` lê o ponteiro do Blob;
+  - [x] pergunta do catálogo com cabeçalho (pergunta · recorte · dados até · atualizado em); recorte novo (Norte) **gerado
+        na Vercel e gravado no Blob** (8,9 s), depois servido como `armazenada` (0,5 s);
+  - [x] pergunta livre: SSE chega em etapas (início 1,4 s, consulta 6,8 s, resultado 7,3 s, fim 13,6 s);
+  - [x] avaliação 0–10 + comentário gravam no Supabase, com `conversa_id` preenchido;
+  - [x] claro 1280 px e escuro 390 px sem rolagem horizontal e sem erros no console;
+  - [x] `/api/cron/snapshot` sem segredo → 401. Com segredo: só a Vercel conhece; verificar na 1ª execução em produção.
+  - Observação: o texto do agente chega num bloco só no fim (84 pedaços em <0,1 s), **igual no local**. Não é a Vercel;
+    a API entrega o texto de uma vez depois do raciocínio. Ver F7.
 - [ ] Deploy de **produção** só após os testes de preview passarem e o usuário aprovar.
 
 ---
@@ -308,6 +317,9 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 ## F7 — Depois do lançamento
 
 - [ ] Nível 3 de reconhecimento (Haiku 5.5) — F3.3.
+- [ ] Texto do agente chega de uma vez no fim (visto local e na Vercel). Investigar (ex.: efeito do `fallbacks`, ou
+      `thinking.display: "updates"` para mostrar progresso) e melhorar o "Analisando…" enquanto isso.
+- [ ] Apagar versões antigas do snapshot no Blob (manter as 3 últimas).
 - [ ] Limite de perguntas por sessão e fila com concorrência máxima para o agente.
 - [ ] Painel de custo: tokens por pergunta, % de respostas do catálogo, tempo de resposta.
 - [ ] Revisar o catálogo mensalmente com base no histórico da F4.
