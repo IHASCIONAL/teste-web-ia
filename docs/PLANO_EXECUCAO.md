@@ -13,7 +13,8 @@ simultâneos, sem consultas desnecessárias ao banco nem chamadas desnecessária
 
 ## Guia para o próximo agente (leia primeiro)
 
-**Próximo passo:** deploy de **produção** (F6), só com aprovação explícita do usuário (pendência #6). Depois, F7.
+**Próximo passo:** conferir a 1ª execução do Cron em produção (03/11/2026 09:00 UTC) nos logs da Vercel; depois, F7.
+**Produção:** https://teste-web-ia.vercel.app (commit `3defb66`, branch `feat/agente-ia`, ainda não enviada ao GitHub nem integrada à `main`).
 O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Projeto Vercel já vinculado (`.vercel/`). Não pule fases sem combinar com o usuário. Ele conversa em português; responda em português.
 
 ### Mapa do código
@@ -310,7 +311,11 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
   - [x] `/api/cron/snapshot` sem segredo → 401. Com segredo: só a Vercel conhece; verificar na 1ª execução em produção.
   - Observação: o texto do agente chega num bloco só no fim (84 pedaços em <0,1 s), **igual no local**. Não é a Vercel;
     a API entrega o texto de uma vez depois do raciocínio. Ver F7.
-- [ ] Deploy de **produção** só após os testes de preview passarem e o usuário aprovar.
+- [x] Deploy de **produção** aprovado pelo usuário em 02/11/2026: https://teste-web-ia.vercel.app
+      (deployment `teste-web-10kxgwkw2`). Domínio público (sem proteção), testado com `curl` direto: página e painel nos
+      5 períodos em 0,24–0,39 s, `/healthz` ok, resposta pronta do catálogo, Cron sem segredo → 401.
+      Cron registrado: `/api/cron/snapshot` às `0 9 * * *`.
+- [ ] Verificar a 1ª execução do Cron (03/11 09:00 UTC): deve responder `publicado: false` (banco sem mudanças).
 
 ---
 
@@ -335,7 +340,7 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 | 3 | ~~Aprovar as migrations no Supabase (F4, F5)~~ ✅ aprovado em 02/11 | Na sessão de 02/11, a criação de papel/tabelas foi bloqueada pela proteção do modo automático. Liberar `mcp__supabase__apply_migration` ou aprovar caso a caso |
 | 4 | ~~Escolher Postgres ou Redis para as conversas (F5)~~ ✅ Supabase (Postgres) | Redis exige serviço extra (Upstash); Postgres já existe |
 | 5 | ~~Definir prazo de retenção (F4)~~ ✅ 6 meses | LGPD; sugestão: 12 meses |
-| 6 | Aprovar o deploy de produção (F6) | Ação pública |
+| 6 | ~~Aprovar o deploy de produção (F6)~~ ✅ 02/11 | Ação pública |
 
 ---
 
@@ -362,4 +367,5 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 | 02/11/2026 | Interação gravada no fim do stream; `interacao_id` só no evento `fim` | Avaliação só existe para o que foi gravado; falha no registro não derruba a resposta |
 | 02/11/2026 | Uma função só (Flask) com `maxDuration` 300 s | Hobby: 300 s é o máximo; cobre agente e Cron sem dividir o app |
 | 02/11/2026 | `excludeFiles` explícito para `.env*` | O build local não respeita o `.vercelignore`; defesa em profundidade contra vazar segredos |
+| 02/11/2026 | Produção publicada sem limite de perguntas por sessão | Aprovado pelo usuário; limite e fila ficam na F7 |
 | 02/11/2026 | Guardar pergunta + nota 0–10 + comentário, sem identificação | Necessário para medir qualidade e evoluir o catálogo; anonimizado por LGPD |
