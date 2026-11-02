@@ -8,7 +8,7 @@ import os
 from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, render_template, request, stream_with_context
 
-from . import agente, catalogo, snapshot
+from . import agente, catalogo, registro, snapshot
 
 # Navegador revalida a cada minuto (304 barato); CDN guarda 5 min e serve a cópia
 # antiga enquanto revalida. Após trocar a versão, o painel muda em até ~5 min.
@@ -55,10 +55,36 @@ def create_app() -> Flask:
         if len(mensagem) > 4000:
             return jsonify({"erro": "Mensagem longa demais (máx. 4.000 caracteres)."}), 400
         gen = agente.conversar(corpo.get("conversa_id"), mensagem, corpo.get("filtros") or {},
+                               sessao=registro.uuid_valido(corpo.get("sessao_anonima")),
                                pergunta_id=corpo.get("pergunta_id"),
                                forcar_agente=bool(corpo.get("forcar_agente")))
         return Response(stream_with_context(gen), mimetype="text/event-stream",
                         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @app.post("/api/avaliacao")
+    def api_avaliacao():
+        corpo = request.get_json(silent=True) or {}
+        interacao_id = registro.uuid_valido(corpo.get("interacao_id"))
+        sessao = registro.uuid_valido(corpo.get("sessao_anonima"))
+        nota = corpo.get("nota")
+        comentario = corpo.get("comentario")
+        comentario = comentario.strip() if isinstance(comentario, str) else None
+        if not interacao_id or not sessao:
+            return jsonify({"erro": "Identificadores inválidos."}), 400
+        if not isinstance(nota, int) or isinstance(nota, bool) or not 0 <= nota <= 10:
+            return jsonify({"erro": "A nota deve ser um inteiro de 0 a 10."}), 400
+        if comentario and len(comentario) > registro.MAX_COMENTARIO:
+            return jsonify({"erro": f"Comentário com mais de {registro.MAX_COMENTARIO} caracteres."}), 400
+        try:
+            r = registro.avaliar(interacao_id, sessao, nota, comentario or None)
+        except Exception:  # noqa: BLE001
+            app.logger.exception("Falha ao gravar avaliação")
+            return jsonify({"erro": "Não foi possível salvar a avaliação."}), 503
+        if r == "limite":
+            return jsonify({"erro": "Muitas avaliações em pouco tempo. Tente mais tarde."}), 429
+        if r == "nao_encontrada":
+            return jsonify({"erro": "Resposta não encontrada."}), 404
+        return jsonify({"ok": True})
 
     @app.get("/api/cron/snapshot")
     def api_cron_snapshot():

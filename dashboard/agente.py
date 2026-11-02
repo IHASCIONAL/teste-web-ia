@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from datetime import date, datetime
@@ -25,7 +26,7 @@ from typing import Iterator
 import anthropic
 import duckdb
 
-from . import catalogo, data, respostas, snapshot
+from . import catalogo, data, registro, respostas, snapshot
 
 log = logging.getLogger(__name__)
 
@@ -294,7 +295,7 @@ def _sse(evento: str, payload: dict) -> str:
     return f"event: {evento}\ndata: {json.dumps(payload, ensure_ascii=False, default=_json_default)}\n\n"
 
 
-def _resposta_pronta(cid: str, mensagem: str, pid: str, filtros: dict) -> Iterator[str]:
+def _resposta_pronta(cid: str, mensagem: str, pid: str, filtros: dict, info: dict) -> Iterator[str]:
     """Tenta responder pelo catálogo. Emite 'pronta' e devolve True, ou devolve False."""
     try:
         r = respostas.RESPOSTAS.obter(pid, filtros.get("periodo", "12m"),
@@ -309,30 +310,63 @@ def _resposta_pronta(cid: str, mensagem: str, pid: str, filtros: dict) -> Iterat
     # o agente não vê esta troca no histórico (append-only, sem turno sintético):
     # ela vai como contexto na próxima pergunta livre desta conversa
     CONVERSAS.anotar(cid, f"Pergunta: {mensagem}\nResposta automática ({r['recorte']}):\n{r['texto']}")
+    info.update(origem="catalogo", fonte=r["fonte"], versao_dados=r["versao_dados"], resposta=r["texto"],
+                modelo=r.get("modelo"))
+    if r["fonte"] == "gerada":                        # só conta tokens gastos nesta requisição
+        info.update(tokens_entrada=r["tokens"]["entrada"], tokens_saida=r["tokens"]["saida"])
     yield _sse("pronta", {k: r[k] for k in ("pergunta_id", "pergunta", "recorte", "dados_ate",
                                             "atualizado_em", "versao_dados", "texto", "fonte")})
     return True
 
 
-def conversar(conversa_id: str | None, mensagem: str, filtros: dict,
+def conversar(conversa_id: str | None, mensagem: str, filtros: dict, *, sessao: str | None = None,
               pergunta_id: str | None = None, forcar_agente: bool = False) -> Iterator[str]:
-    """Gera eventos SSE: inicio, status, pronta, texto, ferramenta, resultado, fim, erro."""
+    """Gera eventos SSE: inicio, status, pronta, texto, ferramenta, resultado, fim, erro.
+
+    Ao terminar, grava a interação (F4) e manda o id no evento 'fim', para o
+    navegador poder avaliar a resposta. Sem `sessao`, nada é gravado.
+    """
     cid, historico = CONVERSAS.obter(conversa_id)
     yield _sse("inicio", {"conversa_id": cid})
+    info: dict = {"origem": "agente", "n_consultas": 0, "erro": None, "ok": False}
+    t0 = time.monotonic()
+    yield from _executar(cid, historico, mensagem, filtros, pergunta_id, forcar_agente, info)
+    info["duracao_ms"] = int((time.monotonic() - t0) * 1000)
+
+    interacao_id = None
+    if sessao:
+        try:
+            interacao_id = registro.registrar(sessao, mensagem, filtros, info)
+        except Exception:  # noqa: BLE001 — sem registro a resposta segue, só não é avaliável
+            log.exception("Falha ao registrar a interação")
+    if info["ok"]:
+        yield _sse("fim", {"conversa_id": cid, "interacao_id": interacao_id})
+
+
+def _executar(cid: str, historico: list, mensagem: str, filtros: dict, pergunta_id: str | None,
+              forcar_agente: bool, info: dict) -> Iterator[str]:
+    """Catálogo primeiro, depois o agente. Preenche `info`; ok=True quando respondeu."""
+    def falhar(msg: str) -> str:
+        info["erro"] = msg
+        return _sse("erro", {"mensagem": msg})
 
     if not forcar_agente:
         pid = pergunta_id if pergunta_id in catalogo.POR_ID else catalogo.reconhecer(mensagem)
         if pid:
+            info["pergunta_catalogo_id"] = pid
             yield _sse("status", {"texto": "Buscando resposta pronta…"})
-            if (yield from _resposta_pronta(cid, mensagem, pid, filtros)):
-                yield _sse("fim", {"conversa_id": cid})
+            if (yield from _resposta_pronta(cid, mensagem, pid, filtros, info)):
+                info["ok"] = True
                 return
+            info["fonte"] = "encaminhada"               # catálogo não respondeu: vai ao agente
             yield _sse("status", {"texto": "Encaminhando ao analista…"})
 
     notas = CONVERSAS.retirar_notas(cid)
     periodo = filtros.get("periodo", "12m")
     try:
-        ini, fim = snapshot.LEITOR.manifesto()["intervalos"][periodo]
+        m = snapshot.LEITOR.manifesto()
+        info["versao_dados"] = m["versao"]
+        ini, fim = m["intervalos"][periodo]
         datas = f" = pedidos de {ini} a {fim} (meses fechados)"
     except Exception:  # noqa: BLE001 — contexto é auxiliar; o agente segue sem as datas
         datas = ""
@@ -344,6 +378,15 @@ def conversar(conversa_id: str | None, mensagem: str, filtros: dict,
                     + "\n\n".join(notas) + "]\n\n" + contexto)
     tamanho_inicial = len(historico)
     historico.append({"role": "user", "content": contexto + mensagem})
+    texto: list[str] = []
+    info.update(tokens_entrada=0, tokens_saida=0)
+
+    def contabilizar(resp) -> None:
+        u = resp.usage
+        info["tokens_entrada"] += (u.input_tokens + (u.cache_creation_input_tokens or 0)
+                                   + (u.cache_read_input_tokens or 0))
+        info["tokens_saida"] += u.output_tokens
+        info["modelo"] = resp.model
 
     try:
         c = cliente()
@@ -362,6 +405,7 @@ def conversar(conversa_id: str | None, mensagem: str, filtros: dict,
                 ) as stream:
                     for ev in stream:
                         if ev.type == "content_block_delta" and ev.delta.type == "text_delta":
+                            texto.append(ev.delta.text)
                             yield _sse("texto", {"delta": ev.delta.text})
                     resposta = stream.get_final_message()
                 falhas_json = 0
@@ -371,10 +415,12 @@ def conversar(conversa_id: str | None, mensagem: str, filtros: dict,
                 if falhas_json > 2:
                     raise
                 continue
+            contabilizar(resposta)
+            info["resposta"] = "".join(texto)
 
             if resposta.stop_reason == "refusal":
                 del historico[tamanho_inicial:]
-                yield _sse("erro", {"mensagem": "Não consigo ajudar com esse pedido. Tente reformular a pergunta."})
+                yield falhar("Não consigo ajudar com esse pedido. Tente reformular a pergunta.")
                 return
 
             historico.append({"role": "assistant", "content": resposta.content})
@@ -383,22 +429,23 @@ def conversar(conversa_id: str | None, mensagem: str, filtros: dict,
                 continue
             usos = [b for b in resposta.content if b.type == "tool_use"]
             if not usos:
-                yield _sse("fim", {"conversa_id": cid})
+                info["ok"] = True
                 return
             if resposta.stop_reason == "max_tokens":
-                yield _sse("erro", {"mensagem": "A resposta ficou longa demais. Tente uma pergunta mais específica."})
+                yield falhar("A resposta ficou longa demais. Tente uma pergunta mais específica.")
                 return
 
             resultados = []
             for u in usos:
+                info["n_consultas"] += 1
                 erro = _validar(u.name, u.input)
-                info = {"id": u.id, "nome": u.name}
+                ev_info = {"id": u.id, "nome": u.name}
                 if isinstance(u.input, dict):
-                    info["objetivo"] = u.input.get("objetivo")
-                    info["sql"] = u.input.get("sql")
+                    ev_info["objetivo"] = u.input.get("objetivo")
+                    ev_info["sql"] = u.input.get("sql")
                     if u.name == "resumo_painel":
-                        info["args"] = {k: u.input.get(k) for k in ("periodo", "regiao", "segmento")}
-                yield _sse("ferramenta", info)
+                        ev_info["args"] = {k: u.input.get(k) for k in ("periodo", "regiao", "segmento")}
+                yield _sse("ferramenta", ev_info)
                 if erro:
                     resultados.append({"type": "tool_result", "tool_use_id": u.id, "is_error": True,
                                        "content": f"INVALID_INPUT: {erro}"})
@@ -409,19 +456,19 @@ def conversar(conversa_id: str | None, mensagem: str, filtros: dict,
                 yield _sse("resultado", {"id": u.id, **resumo})
             historico.append({"role": "user", "content": resultados})
 
-        yield _sse("erro", {"mensagem": "A análise precisou de etapas demais. Tente dividir a pergunta."})
+        yield falhar("A análise precisou de etapas demais. Tente dividir a pergunta.")
     except anthropic.AuthenticationError:
         del historico[tamanho_inicial:]
-        yield _sse("erro", {"mensagem": "Chave da API do Claude inválida ou revogada (ANTHROPIC_API_KEY)."})
+        yield falhar("Chave da API do Claude inválida ou revogada (ANTHROPIC_API_KEY).")
     except anthropic.RateLimitError:
         del historico[tamanho_inicial:]
-        yield _sse("erro", {"mensagem": "Limite de uso da API atingido. Tente de novo em instantes."})
+        yield falhar("Limite de uso da API atingido. Tente de novo em instantes.")
     except anthropic.APIStatusError as e:
         del historico[tamanho_inicial:]
-        yield _sse("erro", {"mensagem": f"Erro da API do Claude ({e.status_code}). Tente novamente."})
+        yield falhar(f"Erro da API do Claude ({e.status_code}). Tente novamente.")
     except anthropic.APIConnectionError:
         del historico[tamanho_inicial:]
-        yield _sse("erro", {"mensagem": "Sem conexão com a API do Claude."})
+        yield falhar("Sem conexão com a API do Claude.")
     except Exception as e:  # noqa: BLE001
         del historico[tamanho_inicial:]
-        yield _sse("erro", {"mensagem": f"Falha inesperada: {e}"})
+        yield falhar(f"Falha inesperada: {e}")

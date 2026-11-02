@@ -13,7 +13,8 @@ simultâneos, sem consultas desnecessárias ao banco nem chamadas desnecessária
 
 ## Guia para o próximo agente (leia primeiro)
 
-**Próximo passo:** F4 (histórico de perguntas e avaliação 0–10). Exige aprovar migrations no Supabase (pendência #3) e definir a retenção (pendência #5).
+**Próximo passo:** F5 (adaptar para serverless). A tabela `agente_conversas` já existe (migration da F4); falta o código que a usa
+(e preencher `agente_interacoes.conversa_id`, hoje nulo).
 O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Projeto Vercel já vinculado (`.vercel/`). Não pule fases sem combinar com o usuário. Ele conversa em português; responda em português.
 
 ### Mapa do código
@@ -27,6 +28,9 @@ O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Proj
 | `jobs/gerar_snapshot.py` | CLI do gerador: `uv run jobs/gerar_snapshot.py [--se-mudou] [--armazem local\|blob]` |
 | `dashboard/catalogo.py` | 15 perguntas do catálogo (id, texto, variações, `destaque`), a função de **ficha** de cada uma (números já formatados em pt-BR; `sem_dados` quando o recorte não responde) e `reconhecer()` (nível 2) |
 | `dashboard/respostas.py` | Resposta pronta: memória → Blob (`versoes/<v>/respostas/...`) → Claude a partir da ficha; `numeros_invalidos()` recusa número fora da ficha (1 nova tentativa, depois agente); `pre_gerar()` do recorte padrão |
+| `dashboard/registro.py` | Grava `agente_interacoes` (toda pergunta) e `agente_avaliacoes` (nota 0–10, só a sessão que perguntou; limite de 100/h por sessão) |
+| `supabase/migrations/` | SQL das migrations aplicadas (fonte da verdade do esquema novo) |
+| `docs/consultas_qualidade.sql` | Consultas de revisão: resumo mensal, distribuição das notas, fila de nota ≤ 6, candidatas ao catálogo |
 | `dashboard/agente.py` | Agente Claude (antes dele, `conversar()` tenta o catálogo e emite o evento SSE `pronta`): prompt de sistema com as definições de KPI, ferramentas `executar_sql` (DuckDB sobre `base.duckdb` do snapshot) e `resumo_painel` (payload do snapshot), laço de ferramentas com streaming, conversas em memória |
 | `dashboard/static/js/charts.js` | Biblioteca de gráficos em SVG puro (specs da skill dataviz) |
 | `dashboard/static/js/dashboard.js` | Filtros, KPIs, insights, gráficos; expõe `window.painelFiltros()` para o agente |
@@ -218,6 +222,8 @@ Meta: perguntas comuns respondidas na hora, sem custo de IA, avisando a data dos
 **Decisão: concordo em guardar pergunta + nota**, com as salvaguardas abaixo. Sem esse histórico não há como
 saber se as respostas são boas, quais perguntas promover ao catálogo (F3) ou se uma mudança melhorou ou piorou.
 
+Migration `20261102180000_agente_historico` aplicada em 02/11/2026 (também cria `agente_conversas`, da F5).
+
 ### O que guardar
 Tabela `agente_interacoes` (toda pergunta, avaliada ou não):
 `id`, `criado_em`, `sessao_anonima` (id aleatório do navegador, sem identidade), `pergunta`,
@@ -229,21 +235,25 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 `criado_em`, `atualizado_em`.
 
 ### Salvaguardas (LGPD e segurança)
-- [ ] Nenhum dado de identificação (nome, e-mail, IP). `sessao_anonima` é um UUID gerado no navegador.
-- [ ] Aviso visível no chat: *"Perguntas e avaliações são registradas para melhorar o assistente. Não inclua dados pessoais."*
-- [ ] Retenção definida (sugestão: 12 meses) com limpeza periódica via job.
-- [ ] RLS ligado: só o backend (`service_role`) escreve e lê. Nada exposto à chave pública.
-- [ ] Validação no servidor: nota inteira 0–10, comentário ≤ 1.000 caracteres, limite de envios por sessão.
+- [x] Nenhum dado de identificação (nome, e-mail, IP). `sessao_anonima` é um UUID do navegador (`localStorage`).
+- [x] Aviso visível no chat: *"Perguntas e avaliações são registradas para melhorar o assistente. Não inclua dados pessoais."*
+- [x] Retenção de **6 meses** (decisão do usuário) com `pg_cron` diário às 06:00 UTC (`agente_retencao_6_meses`).
+- [x] RLS ligado sem políticas + `revoke` de `anon`/`authenticated`: só o backend (papel `postgres`) lê e escreve.
+      O advisor avisa "RLS Enabled No Policy" (INFO): é intencional, igual às 5 tabelas de dados.
+- [x] Validação no servidor: nota inteira 0–10 (booleano recusado), comentário ≤ 1.000, ids UUID, só a sessão que
+      perguntou avalia (404 para outra), limite de 100 avaliações/hora por sessão (429). Constraints repetem as regras no banco.
 
 ### Interface
-- [ ] Abaixo de cada resposta (pronta ou do agente): *"Quanto esta resposta ajudou?"* com escala **0–10**
-      (11 botões, rótulos nas pontas "Nada" / "Muito"), operável por teclado.
-- [ ] Ao escolher a nota, abre um campo opcional de comentário com botão **Enviar**. Confirmação discreta ("Obrigado!").
-- [ ] A nota pode ser trocada enquanto a resposta estiver na tela.
+- [x] Abaixo de cada resposta (pronta ou do agente): *"Quanto esta resposta ajudou?"* com escala **0–10**
+      (11 botões com `aria-pressed`, rótulos nas pontas "Nada" / "Muito"), operável por teclado (testado).
+- [x] Ao escolher a nota, abre um campo opcional de comentário com botão **Enviar**. Confirmação discreta ("Obrigado!").
+- [x] A nota pode ser trocada enquanto a resposta estiver na tela (upsert; `atualizado_em` muda).
+- [x] Cada interação grava origem, fonte do catálogo, recorte, versão dos dados, modelo, duração, nº de consultas e tokens.
+      Medido: catálogo ~0,5–0,9 s; agente 6,8 s com 1 consulta, ~5,5 mil tokens de entrada.
 
 ### Uso do histórico
-- [ ] Revisão mensal: perguntas frequentes que caíram no agente completo viram candidatas ao catálogo.
-- [ ] Respostas com nota ≤ 6 entram numa fila de revisão (texto, ficha, SQL usado).
+- [x] Consultas prontas em `docs/consultas_qualidade.sql` (candidatas ao catálogo, fila de nota ≤ 6, resumo mensal).
+- [ ] Fazer a revisão mensal de fato (processo do usuário; o SQL usado pelo agente ainda não é gravado, só `n_consultas`).
 - [ ] (Depois) Aba "Qualidade do assistente" no painel: nota média, distribuição 0–10 e % catálogo vs. agente.
 
 ---
@@ -297,9 +307,9 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 |---|---|---|
 | 1 | ~~Login na Vercel e OAuth do MCP (F0)~~ ✅ 02/11 | Só o dono da conta pode autenticar |
 | 2 | ~~Rotacionar a chave da Anthropic (F1)~~ dispensado (projeto de teste) | — |
-| 3 | **Aprovar as migrations no Supabase** (F4, F5) | Na sessão de 02/11, a criação de papel/tabelas foi bloqueada pela proteção do modo automático. Liberar `mcp__supabase__apply_migration` ou aprovar caso a caso |
-| 4 | Escolher Postgres ou Redis para as conversas (F5) | Redis exige serviço extra (Upstash); Postgres já existe |
-| 5 | Definir prazo de retenção das perguntas e avaliações (F4) | LGPD; sugestão: 12 meses |
+| 3 | ~~Aprovar as migrations no Supabase (F4, F5)~~ ✅ aprovado em 02/11 | Na sessão de 02/11, a criação de papel/tabelas foi bloqueada pela proteção do modo automático. Liberar `mcp__supabase__apply_migration` ou aprovar caso a caso |
+| 4 | ~~Escolher Postgres ou Redis para as conversas (F5)~~ ✅ Supabase (Postgres) | Redis exige serviço extra (Upstash); Postgres já existe |
+| 5 | ~~Definir prazo de retenção (F4)~~ ✅ 6 meses | LGPD; sugestão: 12 meses |
 | 6 | Aprovar o deploy de produção (F6) | Ação pública |
 
 ---
@@ -321,4 +331,8 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 | 02/11/2026 | Fichas com números já formatados; validação por igualdade de texto dos números | Regra simples e verificável: o modelo copia, não calcula. Arredondar ("81%") é recusado de propósito |
 | 02/11/2026 | Catálogo responde pelo mesmo endpoint SSE do agente (evento `pronta`) | Um caminho só no front; queda para o agente é transparente |
 | 02/11/2026 | Texto pronto usa Opus 5.5 com esforço `low` | Padrão do projeto; tarefa simples; 7,5 s e válido na 1ª tentativa no teste |
+| 02/11/2026 | Retenção de 6 meses, via `pg_cron` no próprio banco | Decisão do usuário; não depende do deploy nem do Cron da Vercel |
+| 02/11/2026 | Conversas do agente no Supabase (`agente_conversas`, jsonb append-only) | Decisão do usuário; evita serviço extra (Redis) |
+| 02/11/2026 | Ids `uuid` aleatórios (v4) nas tabelas novas | Ids vão ao navegador e não podem ser adivinháveis; PG 17 não tem `uuidv7()` e o volume é pequeno |
+| 02/11/2026 | Interação gravada no fim do stream; `interacao_id` só no evento `fim` | Avaliação só existe para o que foi gravado; falha no registro não derruba a resposta |
 | 02/11/2026 | Guardar pergunta + nota 0–10 + comentário, sem identificação | Necessário para medir qualidade e evoluir o catálogo; anonimizado por LGPD |

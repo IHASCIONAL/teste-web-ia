@@ -5,6 +5,18 @@
   const btnAbrir = $("#agente-abrir"), btnFechar = $("#agente-fechar"), btnNova = $("#agente-nova");
   let conversaId = null, ocupado = false;
 
+  // sessão anônima (F4): UUID aleatório deste navegador, sem nenhuma identidade
+  const novoId = () => (crypto.randomUUID ? crypto.randomUUID()
+    : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) =>
+        (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16)));
+  const sessao = (() => {
+    try {
+      let s = localStorage.getItem("painel_sessao");
+      if (!s) { s = novoId(); localStorage.setItem("painel_sessao", s); }
+      return s;
+    } catch { return novoId(); }   // sem storage: vale só enquanto a página estiver aberta
+  })();
+
   // perguntas do catálogo (resposta pronta, nível 1: vão com o id) + um exemplo livre para o agente
   let SUGESTOES = [];
   try { SUGESTOES = JSON.parse($("#sugestoes")?.textContent || "[]"); } catch { /* sem sugestões */ }
@@ -85,6 +97,52 @@
     resp.appendChild(b);
   }
 
+  // avaliação 0–10 (F4): nota pode ser trocada enquanto a resposta estiver na tela
+  function avaliacao(interacaoId) {
+    const caixa = h("div", "avaliacao");
+    const tituloId = `aval-${interacaoId}`;
+    const titulo = h("p", "aval-titulo", "Quanto esta resposta ajudou?"); titulo.id = tituloId;
+    const escala = h("div", "aval-escala"); escala.setAttribute("role", "group"); escala.setAttribute("aria-labelledby", tituloId);
+    const pontas = h("div", "aval-pontas"); pontas.append(h("span", null, "0 · Nada"), h("span", null, "Muito · 10"));
+    const form = h("form", "aval-coment"); form.hidden = true;
+    const txt = h("textarea"); txt.maxLength = 1000; txt.rows = 2;
+    txt.placeholder = "Comentário (opcional): o que faltou ou sobrou?"; txt.setAttribute("aria-label", "Comentário sobre a resposta");
+    const btn = h("button", "btn-ghost", "Enviar"); btn.type = "submit";
+    form.append(txt, btn);
+    const st = h("p", "aval-status muted"); st.setAttribute("aria-live", "polite");
+    let nota = null;
+
+    async function salvar(comComentario) {
+      st.textContent = "Salvando…";
+      try {
+        const r = await fetch("/api/avaliacao", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ interacao_id: interacaoId, sessao_anonima: sessao, nota,
+                                 comentario: txt.value.trim() || null }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.erro || `HTTP ${r.status}`);
+        st.textContent = comComentario ? "Obrigado pelo comentário!" : "Obrigado!";
+      } catch (e) { st.textContent = `Não foi possível salvar: ${e.message}`; }
+    }
+
+    for (let n = 0; n <= 10; n++) {
+      const b = h("button", "aval-nota", String(n)); b.type = "button";
+      b.setAttribute("aria-pressed", "false");
+      b.setAttribute("aria-label", `Nota ${n} de 10`);
+      b.addEventListener("click", () => {
+        nota = n;
+        escala.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+        form.hidden = false;
+        salvar(false);
+      });
+      escala.appendChild(b);
+    }
+    form.addEventListener("submit", (e) => { e.preventDefault(); if (nota !== null) salvar(true); });
+    caixa.append(titulo, escala, pontas, form, st);
+    return caixa;
+  }
+
   async function enviar(texto, opcoes = {}) {
     texto = (texto || "").trim();
     if (!texto || ocupado) return;
@@ -104,7 +162,7 @@
     lista.appendChild(resp);
     rolar();
 
-    let md = "", agendado = false;
+    let md = "", agendado = false, interacaoId = null;
     const pintar = () => { agendado = false; renderMarkdown(corpo, md); rolar(); };
     const ferramentas = {};
 
@@ -115,7 +173,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           conversa_id: conversaId, mensagem: texto, filtros,
-          pergunta_id: opcoes.perguntaId || null, forcar_agente: !!opcoes.forcar,
+          pergunta_id: opcoes.perguntaId || null, forcar_agente: !!opcoes.forcar, sessao_anonima: sessao,
         }),
       });
       if (!r.ok || !r.body) {
@@ -140,6 +198,7 @@
           if (!dados) continue;
           const d = JSON.parse(dados);
           if (evento === "inicio") conversaId = d.conversa_id;
+          else if (evento === "fim") { if (d.interacao_id) interacaoId = d.interacao_id; }
           else if (evento === "status") { status.hidden = false; status.lastChild.textContent = d.texto; }
           else if (evento === "pronta") { status.hidden = true; respostaPronta(resp, corpo, d, texto); md = null; }
           else if (evento === "texto") {
@@ -174,6 +233,7 @@
         }
       }
       if (md !== null) pintar();
+      if (interacaoId) resp.appendChild(avaliacao(interacaoId));
     } catch (e) {
       const erro = h("div", "msg-erro", e.message || "Falha ao falar com o agente.");
       resp.appendChild(erro);
