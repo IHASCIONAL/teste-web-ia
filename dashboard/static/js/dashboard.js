@@ -1,458 +1,306 @@
-/* Painel executivo — busca /api/painel, aplica filtros e desenha tudo. */
+/* Scorecard — busca /api/painel por país × mês × visão e desenha os 20 KPIs.
+ * Textos e números no idioma da página (I18N, ver i18n.js); o payload da API é neutro. */
 (() => {
   const $ = (s, r = document) => r.querySelector(s);
   const css = Charts.css;
+  const { t } = I18N;
+  const h = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
 
-  // ---- formatação pt-BR ----------------------------------------------------
-  const nf = (o) => new Intl.NumberFormat("pt-BR", o);
-  const F = {
-    int: (v) => nf({ maximumFractionDigits: 0 }).format(v),
-    brl: (v) => nf({ style: "currency", currency: "BRL" }).format(v),
-    brl0: (v) => nf({ style: "currency", currency: "BRL", maximumFractionDigits: 0 }).format(v),
-    brl_compacto: (v) => nf({ style: "currency", currency: "BRL", notation: "compact", maximumFractionDigits: 1 }).format(v),
-    compacto: (v) => nf({ notation: "compact", maximumFractionDigits: 1 }).format(v),
-    pct: (v) => nf({ style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(v),
-    pct0: (v) => nf({ style: "percent", maximumFractionDigits: 0 }).format(v),
-    nota: (v) => nf({ minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v),
-    nota1: (v) => nf({ minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(v),
-    h: (v) => `${nf({ minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(v)} h`,
-    pp: (v) => `${v >= 0 ? "+" : "−"}${nf({ minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Math.abs(v * 100))} p.p.`,
-    rel: (v) => `${v >= 0 ? "+" : "−"}${nf({ minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Math.abs(v * 100))}%`,
+  // ---- status (cor nunca sozinha: ícone + rótulo) --------------------------
+  const STATUS = {
+    verde:    { color: "--good",     path: "M8 1.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z", glyph: "✓" },
+    amarelo:  { color: "--warning",  path: "M8 1.2l6.8 6.8L8 14.8 1.2 8z", glyph: "!" },
+    vermelho: { color: "--critical", path: "M8 1.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z", glyph: "!" },
+    sem_meta: { color: "--baseline", path: "M8 1.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z", glyph: "–" },
   };
-  const fmt = (k, v) => (v == null ? "—" : F[k](v));
-
-  // ---- ícones de status (cor nunca sozinha: ícone + rótulo) ----------------
-  const SEV = {
-    critical: { label: "Crítico", color: "--critical", path: "M8 1.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z", glyph: "!" },
-    serious:  { label: "Alto",    color: "--serious",  path: "M8 1.8l6.6 11.7H1.4z", glyph: "!" },
-    warning:  { label: "Atenção", color: "--warning",  path: "M8 1.2l6.8 6.8L8 14.8 1.2 8z", glyph: "!" },
-    good:     { label: "Positivo",color: "--good",     path: "M8 1.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z", glyph: "✓" },
-  };
-  function sevIcon(sev, size = 16) {
-    const s = SEV[sev];
+  function statusIcon(st, size = 14) {
+    const s = STATUS[st];
     const NS = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(NS, "svg");
     svg.setAttribute("width", size); svg.setAttribute("height", size); svg.setAttribute("viewBox", "0 0 16 16");
     svg.setAttribute("aria-hidden", "true");
     const p = document.createElementNS(NS, "path");
     p.setAttribute("d", s.path); p.setAttribute("fill", css(s.color));
-    const t = document.createElementNS(NS, "text");
-    t.setAttribute("x", 8); t.setAttribute("y", sev === "serious" ? 12.6 : 11.6);
-    t.setAttribute("text-anchor", "middle"); t.setAttribute("font-size", sev === "good" ? 9 : 10);
-    t.setAttribute("font-weight", 700);
-    t.setAttribute("fill", sev === "warning" ? "#0b0b0b" : "#ffffff");
-    t.textContent = s.glyph;
-    svg.append(p, t);
+    const tx = document.createElementNS(NS, "text");
+    tx.setAttribute("x", 8); tx.setAttribute("y", 11.6);
+    tx.setAttribute("text-anchor", "middle"); tx.setAttribute("font-size", st === "verde" ? 9 : 10);
+    tx.setAttribute("font-weight", 700);
+    tx.setAttribute("fill", st === "amarelo" ? "#0b0b0b" : "#ffffff");
+    tx.textContent = s.glyph;
+    svg.append(p, tx);
     return svg;
   }
-  const h = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+  function pill(st) {
+    const p = h("span", `status-pill st-${st}`);
+    p.append(statusIcon(st), document.createTextNode(t(`status.${st}`)));
+    return p;
+  }
+  const contagem = (c) => t("ui.contagem", { v: c.verde, a: c.amarelo, r: c.vermelho });
+
+  // ---- rótulos montados a partir do payload neutro -------------------------
+  const nomePais = (id) => t(`pais.${id}`);
+  const rotRecorte = (p) => I18N.janela(p.recorte.janela);
+  const rotComparacao = (p) => (p.recorte.janela_ant ? `vs ${I18N.janela(p.recorte.janela_ant)}` : null);
 
   // ---- estado + URL --------------------------------------------------------
   const qs = new URLSearchParams(location.search);
-  const state = { periodo: qs.get("periodo") || "12m", regiao: qs.get("regiao") || "todas", segmento: qs.get("segmento") || "todos" };
-  let payload = null, reqId = 0;
+  const state = { pais: qs.get("pais") || "", mes: qs.get("mes") || "", visao: qs.get("visao") || "mes" };
+  let payload = null, reqId = 0, modoTabela = false;
+  const cache = new Map();                          // recortes já baixados (troca de aba instantânea)
+  window.painelFiltros = () => ({ ...state, idioma: I18N.lang });   // o agente de IA usa o recorte e o idioma
+
+  const params = (s, comIdioma = false) => {
+    const p = new URLSearchParams();
+    for (const k of ["pais", "mes", "visao"]) if (s[k]) p.set(k, s[k]);
+    if (comIdioma) p.set("lang", I18N.lang);
+    return p;
+  };
+  const chave = (s) => `${s.pais}|${s.mes}|${s.visao}`;
+
+  async function buscar(s) {
+    const k = chave(s);
+    if (cache.has(k)) return cache.get(k);
+    const r = await fetch(`/api/painel?${params(s)}`);
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.erro || r.statusText);
+    cache.set(chave({ pais: j.recorte.pais, mes: j.recorte.mes, visao: j.recorte.visao }), j);
+    return j;
+  }
 
   async function carregar() {
     const id = ++reqId;
     const main = $("#conteudo");
     if (payload) main.classList.add("carregando");   // mantém o quadro anterior
     main.setAttribute("aria-busy", "true");
-    history.replaceState(null, "", `?${new URLSearchParams(state)}`);
     try {
-      const r = await fetch(`/api/painel?${new URLSearchParams(state)}`);
-      const j = await r.json();
+      const j = await buscar(state);
       if (id !== reqId) return;
-      if (!r.ok) throw new Error(j.erro || r.statusText);
       payload = j;
+      Object.assign(state, { pais: j.recorte.pais, mes: j.recorte.mes, visao: j.recorte.visao });
+      history.replaceState(null, "", `?${params(state, true)}`);
       $("#erro").hidden = true;
       render();
+      preBuscar();
     } catch (e) {
       const box = $("#erro");
-      box.textContent = `Não foi possível carregar os dados: ${e.message}`;
+      box.textContent = t("ui.erro_carregar", { e: e.message });
       box.hidden = false;
     } finally {
       if (id === reqId) { main.classList.remove("carregando"); main.setAttribute("aria-busy", "false"); }
     }
   }
+  // as outras abas do mesmo mês e visão, em segundo plano
+  function preBuscar() {
+    const ocioso = window.requestIdleCallback || ((f) => setTimeout(f, 300));
+    ocioso(() => payload.paises.forEach((p) => {
+      if (p.id !== state.pais) buscar({ ...state, pais: p.id }).catch(() => {});
+    }));
+  }
 
-  function montarFiltros(f) {
-    const seg = $("#f-periodo");
-    if (!seg.children.length) {
-      f.periodos.forEach((p) => {
-        const b = h("button", null, p.label);
-        b.type = "button"; b.setAttribute("role", "radio"); b.dataset.id = p.id;
-        b.addEventListener("click", () => { state.periodo = p.id; carregar(); });
+  // ---- abas de país --------------------------------------------------------
+  function renderAbas() {
+    const box = $("#abas");
+    box.replaceChildren();
+    payload.paises.forEach((p) => {
+      const b = h("button", "aba");
+      b.type = "button"; b.id = `aba-${p.id}`;
+      b.setAttribute("role", "tab");
+      const sel = p.id === state.pais;
+      b.setAttribute("aria-selected", String(sel));
+      b.setAttribute("aria-controls", "conteudo");
+      b.tabIndex = sel ? 0 : -1;
+      b.appendChild(h("span", "aba-nome", nomePais(p.id)));
+      const fora = p.resumo.vermelho;
+      const badge = h("span", `aba-badge${fora ? "" : " zero"}`);
+      if (fora) badge.appendChild(statusIcon("vermelho", 12));
+      badge.appendChild(document.createTextNode(t("ui.fora_badge", { n: fora })));
+      badge.title = contagem(p.resumo);
+      b.appendChild(badge);
+      b.addEventListener("click", () => irPara(p.id));
+      box.appendChild(b);
+    });
+    $("#conteudo").setAttribute("aria-labelledby", `aba-${state.pais}`);
+    // no celular a faixa de abas rola: mantém a aba ativa visível
+    const ativa = $(`#aba-${state.pais}`);
+    box.scrollLeft = Math.max(0, ativa.offsetLeft - (box.clientWidth - ativa.offsetWidth) / 2);
+  }
+  function irPara(pais, foco = false) {
+    if (pais === state.pais) return;
+    state.pais = pais;
+    carregar().then(() => { if (foco) $(`#aba-${pais}`)?.focus(); });
+  }
+  // setas, Home e End entre as abas (padrão WAI-ARIA)
+  $("#abas").addEventListener("keydown", (e) => {
+    const ids = payload ? payload.paises.map((p) => p.id) : [];
+    const i = ids.indexOf(state.pais);
+    let n = null;
+    if (e.key === "ArrowRight") n = (i + 1) % ids.length;
+    else if (e.key === "ArrowLeft") n = (i - 1 + ids.length) % ids.length;
+    else if (e.key === "Home") n = 0;
+    else if (e.key === "End") n = ids.length - 1;
+    if (n == null) return;
+    e.preventDefault();
+    irPara(ids[n], true);
+  });
+
+  // ---- recorte (mês + visão) ----------------------------------------------
+  function renderFiltros() {
+    const sel = $("#f-mes");
+    if (!sel.options.length) {
+      payload.meses.forEach((m) => { const o = h("option", null, I18N.mesLabel(m.id)); o.value = m.id; sel.appendChild(o); });
+      sel.addEventListener("change", (e) => { state.mes = e.target.value; carregar(); });
+      const seg = $("#f-visao");
+      payload.visoes.forEach((v) => {
+        const b = h("button", null, t(`visao.${v.id}`));
+        b.type = "button"; b.setAttribute("role", "radio"); b.dataset.id = v.id;
+        b.addEventListener("click", () => { if (state.visao !== v.id) { state.visao = v.id; carregar(); } });
         seg.appendChild(b);
       });
-      const fill = (sel, items) => items.forEach((v) => { const o = h("option", null, v); o.value = v; sel.appendChild(o); });
-      fill($("#f-regiao"), f.regioes);
-      fill($("#f-segmento"), f.segmentos);
-      $("#f-regiao").addEventListener("change", (e) => { state.regiao = e.target.value; carregar(); });
-      $("#f-segmento").addEventListener("change", (e) => { state.segmento = e.target.value; carregar(); });
     }
-    [...seg.children].forEach((b) => b.setAttribute("aria-checked", String(b.dataset.id === f.periodo)));
-    $("#f-regiao").value = f.regiao;
-    $("#f-segmento").value = f.segmento;
+    sel.value = state.mes;
+    [...$("#f-visao").children].forEach((b) => b.setAttribute("aria-checked", String(b.dataset.id === state.visao)));
+    const comp = rotComparacao(payload);
+    $("#contexto").textContent = comp
+      ? t("ui.contexto_var", { pais: nomePais(payload.pais.id), rec: rotRecorte(payload), comp })
+      : t("ui.contexto_sem", { pais: nomePais(payload.pais.id), rec: rotRecorte(payload) });
   }
 
-  // ---- delta ---------------------------------------------------------------
-  function deltaEl(k, curto) {
-    const d = h("div", "delta");
-    if (k.delta == null) { d.appendChild(h("span", null, "sem base comparável")); return d; }
-    const neutro = k.delta_tipo === "pp" ? Math.abs(k.delta) < 0.0005 : Math.abs(k.delta) < 0.005;
-    const bom = (k.delta > 0) === (k.bom_quando === "up");
-    d.classList.add(neutro ? "neutro" : bom ? "bom" : "ruim");
-    const s = h("strong", null, `${neutro ? "≈" : k.delta > 0 ? "▲" : "▼"} ${k.delta_tipo === "pp" ? F.pp(k.delta) : F.rel(k.delta)}`);
-    d.append(s, h("span", null, curto));
-    return d;
-  }
-  const compCurta = () => (payload.periodo.comparacao ? (payload.periodo.comparacao.startsWith("vs ano anterior") ? "vs ano anterior" : payload.periodo.comparacao) : "");
-
-  // ---- hero (OTD) ----------------------------------------------------------
-  function renderHero(k) {
-    const el = $("#hero");
-    el.replaceChildren();
-    const rot = h("div", "rotulo", k.label);
-    const info = h("span", "info", "i"); info.title = k.ajuda; rot.appendChild(info);
-    const linha = h("div", "linha-valor");
-    linha.append(h("div", "valor", fmt("pct", k.valor)), deltaEl(k, compCurta()));
-
-    const gap = k.valor - k.meta;
-    const sev = gap >= 0 ? "good" : gap >= -0.05 ? "warning" : "critical";
-    const fillColor = gap >= 0 ? css("--series-1") : css(SEV[sev].color);
-    const pill = h("span", "status-pill");
-    pill.append(sevIcon(sev, 14), document.createTextNode(gap >= 0 ? "Na meta" : `${F.pp(gap).replace("−", "")} abaixo da meta`));
-
-    // meter: escala 50–100% para dar leitura à distância da meta
-    const lo = 0.5, pos = (v) => `${Math.max(0, Math.min(1, (v - lo) / (1 - lo))) * 100}%`;
-    const meter = h("div", "meter");
-    meter.setAttribute("role", "meter");
-    meter.setAttribute("aria-valuemin", "0"); meter.setAttribute("aria-valuemax", "100");
-    meter.setAttribute("aria-valuenow", (k.valor * 100).toFixed(1));
-    meter.setAttribute("aria-label", `OTD ${fmt("pct", k.valor)}, meta ${F.pct0(k.meta)}`);
-    const fill = h("div", "fill"); fill.style.width = pos(k.valor); fill.style.background = fillColor;
-    const alvo = h("div", "alvo"); alvo.style.left = `calc(${pos(k.meta)} - 1px)`;
-    alvo.appendChild(h("span", null, `Meta ${F.pct0(k.meta)}`));
-    meter.style.background = `color-mix(in srgb, ${fillColor} 24%, ${css("--surface-1")})`;
-    meter.append(fill, alvo);
-    const escala = h("div", "meter-escala");
-    escala.append(h("span", null, "50%"), h("span", null, "75%"), h("span", null, "100%"));
-
-    // pior mês na janela
-    const pts = k.spark.filter((p) => p.v != null);
-    const pior = pts.reduce((a, b) => (b.v < a.v ? b : a), pts[0]);
-    const melhor = pts.reduce((a, b) => (b.v > a.v ? b : a), pts[0]);
-    const rod = h("p", "rodape-hero");
-    const algumNaMeta = pts.some((p) => p.v >= k.meta);
-    rod.textContent = pts.length > 1
-      ? `Melhor mês: ${melhor.mes} (${fmt("pct", melhor.v)}). Pior mês: ${pior.mes} (${fmt("pct", pior.v)}).${algumNaMeta ? "" : ` Nenhum mês atingiu a meta de ${F.pct0(k.meta)}.`}`
-      : k.ajuda;
-
-    el.append(rot, linha, pill, meter, escala, rod);
-  }
-
-  // ---- KPI tiles -----------------------------------------------------------
-  function renderKpis(kpis) {
-    const box = $("#kpis");
+  // ---- resumo das metas ----------------------------------------------------
+  function renderResumo() {
+    const box = $("#resumo");
     box.replaceChildren();
-    for (const k of kpis) {
-      const t = h("article", "card tile");
-      const rot = h("div", "rotulo", k.label);
-      const info = h("span", "info", "i"); info.title = k.ajuda; rot.appendChild(info);
-      const valor = h("div", "valor", fmt(k.fmt, k.valor));
-      valor.title = k.fmt === "brl_compacto" ? F.brl(k.valor) : "";
-      const rod = h("div", "rodape-tile");
-      rod.append(deltaEl(k, compCurta()), Charts.sparkline(k.spark.map((p) => p.v)));
-      t.append(rot, valor, rod);
-      box.appendChild(t);
-    }
-  }
-
-  // ---- insights ------------------------------------------------------------
-  function renderInsights(list) {
-    const box = $("#insights");
-    box.replaceChildren();
-    for (const i of list) {
-      const c = h("article", "card insight");
-      const sev = h("span", "sev");
-      sev.append(sevIcon(i.sev, 14), document.createTextNode(SEV[i.sev].label));
-      c.append(sev, h("h3", null, i.titulo), h("p", null, i.texto));
-      if (i.acao) {
-        const a = h("div", "acao");
-        a.append(h("b", null, "Ação →"), h("span", null, i.acao));
-        c.appendChild(a);
-      }
-      box.appendChild(c);
-    }
-  }
-
-  // ---- cartões de gráfico --------------------------------------------------
-  const card = (id) => $(`[data-chart="${id}"]`);
-  function setSub(id, s) { card(id).querySelector("[data-sub]").textContent = s; }
-  function setTable(id, cols, rows) { Charts.table(card(id).querySelector("[data-table]"), cols, rows); }
-  function legend(id, items) {
-    const box = card(id).querySelector("[data-legend]");
-    box.replaceChildren();
-    for (const it of items) {
-      const s = h("span");
-      const sw = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      sw.setAttribute("width", 12); sw.setAttribute("height", 12); sw.setAttribute("aria-hidden", "true");
-      const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-      c.setAttribute("cx", 6); c.setAttribute("cy", 6); c.setAttribute("r", 5); c.setAttribute("fill", it.color);
-      sw.appendChild(c);
-      s.append(sw, document.createTextNode(it.label));
-      box.appendChild(s);
-    }
-  }
-
-  // segmento → slot fixo (a cor segue a entidade, nunca o ranking)
-  const SEG_SLOT = { "Atacado": 1, "Indústria": 2, "Varejo": 3, "Farma": 4, "E-commerce": 5 };
-  const segColor = (s) => css(`--series-${SEG_SLOT[s] || 1}`);
-  const segOn = (s) => (SEG_SLOT[s] === 4 ? css("--on-fill-yellow") : css("--on-fill"));
-
-  function renderCharts() {
-    const p = payload;
-    const serie = p.serie_mensal;
-    const temCtx = serie.some((d) => !d.na_janela);
-    const accent = css("--series-1"), deemph = css("--deemph");
-
-    // Receita mensal
-    const totRec = p.kpis.find((k) => k.id === "receita");
-    const picoRec = serie.reduce((a, b) => (b.receita > a.receita ? b : a), serie[0]);
-    setSub("receita", `${fmt("brl_compacto", totRec.valor)} no período. Pico em ${picoRec.mes} (${fmt("brl_compacto", picoRec.receita)}).${temCtx ? " Meses fora do período em cinza, como contexto." : ""}`);
-    Charts.columns(card("receita").querySelector("[data-plot]"), {
-      data: serie, x: (d) => d.mes, y: (d) => d.receita || 0,
-      color: (d) => (d.na_janela ? accent : deemph),
-      fmtAxis: (v) => (v === 0 ? "0" : F.compacto(v)), fmtLabel: F.brl_compacto,
-      labelAt: (data) => [data.length - 1, data.indexOf(picoRec)],
-      ariaLabel: "Receita de mercadorias por mês",
-      tip: (d) => ({ title: d.mes + (d.na_janela ? "" : " · fora do período"), rows: [
-        { key: "Receita", value: fmt("brl", d.receita), color: d.na_janela ? accent : deemph },
-        { key: "Pedidos", value: fmt("int", d.pedidos) },
-        { key: "Ticket médio", value: fmt("brl", d.ticket) },
-      ] }),
-    });
-    setTable("receita", [
-      { key: "mes", label: "Mês" },
-      { key: "receita", label: "Receita", num: true, fmt: (v) => fmt("brl", v) },
-      { key: "pedidos", label: "Pedidos", num: true, fmt: (v) => fmt("int", v) },
-      { key: "ticket", label: "Ticket médio", num: true, fmt: (v) => fmt("brl", v) },
-      { key: "na_janela", label: "No período", fmt: (v) => (v ? "Sim" : "Não") },
-    ], serie);
-
-    // OTD mensal
-    const naMeta = serie.filter((d) => d.na_janela && d.otd >= p.meta_otd).length;
-    const janela = serie.filter((d) => d.na_janela);
-    const minOtd = serie.reduce((a, b) => (b.otd < a.otd ? b : a), serie[0]);
-    setSub("otd", `${naMeta} de ${janela.length} ${janela.length === 1 ? "mês" : "meses"} na meta de ${F.pct0(p.meta_otd)}. Vale em ${minOtd.mes}: ${fmt("pct", minOtd.otd)}.`);
-    Charts.line(card("otd").querySelector("[data-plot]"), {
-      data: serie.filter((d) => d.otd != null), x: (d) => d.mes, y: (d) => d.otd, emph: (d) => d.na_janela,
-      ref: { value: p.meta_otd, label: `Meta ${F.pct0(p.meta_otd)}` }, ceil: 1, labelMin: true,
-      fmtAxis: F.pct0, fmtLabel: F.pct, ariaLabel: "Percentual de entregas no prazo por mês, com meta de 95%",
-      tip: (d) => ({ title: d.mes, rows: [
-        { key: "No prazo", value: fmt("pct", d.otd), color: d.na_janela ? accent : deemph },
-        { key: "vs meta", value: F.pp(d.otd - p.meta_otd) },
-        { key: "Entregas", value: fmt("int", d.entregas) },
-        { key: "Nota média", value: fmt("nota", d.nota) },
-      ] }),
-    });
-    setTable("otd", [
-      { key: "mes", label: "Mês" },
-      { key: "otd", label: "No prazo", num: true, fmt: (v) => fmt("pct", v) },
-      { key: "otd_meta", label: "vs meta", num: true, render: (r) => (r.otd == null ? "—" : F.pp(r.otd - p.meta_otd)) },
-      { key: "entregas", label: "Entregas", num: true, fmt: (v) => fmt("int", v) },
-      { key: "nota", label: "Nota média", num: true, fmt: (v) => fmt("nota", v) },
-    ], serie);
-
-    // SLA × entregue
-    const tr = p.transportadoras;
-    const abaixo = tr.filter((t) => t.gap < 0).length;
-    setSub("sla", tr.length ? `${abaixo} de ${tr.length} ${tr.length === 1 ? "transportadora" : "transportadoras"} abaixo do SLA. À direita, a distância entre o entregue e o contratado.` : "Sem entregas suficientes no recorte.");
-    legend("sla", [{ label: "SLA contratado", color: css("--seq-250") }, { label: "Entregue no prazo (OTD)", color: accent }]);
-    const plotSla = card("sla").querySelector("[data-plot]");
-    if (tr.length) {
-      Charts.dumbbell(plotSla, {
-        data: tr, label: (d) => d.nome, a: (d) => d.sla, b: (d) => d.otd,
-        fmtGap: F.pp, fmtAxis: F.pct0, ref: { value: p.meta_otd, label: `Meta ${F.pct0(p.meta_otd)}` },
-        ariaLabel: "SLA contratado versus percentual entregue no prazo por transportadora",
-        tip: (d) => ({ title: `${d.nome} · ${d.modal}`, rows: [
-          { key: "Entregue no prazo", value: fmt("pct", d.otd), color: accent },
-          { key: "SLA contratado", value: fmt("pct", d.sla), color: css("--seq-250") },
-          { key: "Gap", value: F.pp(d.gap) },
-          { key: "Entregas", value: fmt("int", d.entregas) },
-        ] }),
-      });
-    } else plotSla.replaceChildren();
-    setTable("sla", [
-      { key: "nome", label: "Transportadora" },
-      { key: "sla", label: "SLA", num: true, fmt: (v) => fmt("pct", v) },
-      { key: "otd", label: "Entregue", num: true, fmt: (v) => fmt("pct", v) },
-      { key: "gap", label: "Gap", num: true, fmt: (v) => (v == null ? "—" : F.pp(v)) },
-      { key: "entregas", label: "Entregas", num: true, fmt: (v) => fmt("int", v) },
-    ], tr);
-
-    // Motivos de atraso
-    const mot = p.motivos;
-    const top3 = mot.slice(0, 3).reduce((a, b) => a + b.pct, 0);
-    setSub("motivos", mot.length ? `% das entregas atrasadas, por causa. As 3 primeiras concentram ${F.pct0(top3)}.` : "Sem atrasos no recorte.");
-    const plotMot = card("motivos").querySelector("[data-plot]");
-    if (mot.length) Charts.hbars(plotMot, {
-      data: mot, label: (d) => d.motivo, value: (d) => d.pct, fmt: F.pct0, rowH: 30,
-      ariaLabel: "Participação de cada motivo no total de atrasos",
-      tip: (d) => ({ title: d.motivo, rows: [{ key: "Participação", value: fmt("pct", d.pct), color: accent }, { key: "Ocorrências", value: fmt("int", d.qtd) }] }),
-    }); else plotMot.replaceChildren();
-    setTable("motivos", [
-      { key: "motivo", label: "Motivo" },
-      { key: "qtd", label: "Ocorrências", num: true, fmt: (v) => fmt("int", v) },
-      { key: "pct", label: "Participação", num: true, fmt: (v) => fmt("pct", v) },
-    ], mot);
-
-    // Regiões
-    const otdGeral = p.hero.valor;
-    setSub("regioes", `Linha vertical = média do recorte (${fmt("pct", otdGeral)}).`);
-    Charts.hbars(card("regioes").querySelector("[data-plot]"), {
-      data: p.regioes, label: (d) => d.regiao, value: (d) => d.otd, fmt: F.pct, max: 1, rowH: 34,
-      ref: { value: otdGeral, label: "Média" },
-      ariaLabel: "Percentual de entregas no prazo por região",
-      tip: (d) => ({ title: d.regiao, rows: [
-        { key: "No prazo", value: fmt("pct", d.otd), color: accent },
-        { key: "vs média", value: F.pp(d.otd - otdGeral) },
-        { key: "Custo por entrega", value: fmt("brl", d.custo_entrega) },
-        { key: "Frete/receita", value: fmt("pct", d.frete_receita) },
-        { key: "Entregas", value: fmt("int", d.entregas) },
-      ] }),
-    });
-    setTable("regioes", [
-      { key: "regiao", label: "Região" },
-      { key: "otd", label: "No prazo", num: true, fmt: (v) => fmt("pct", v) },
-      { key: "custo_entrega", label: "Custo/entrega", num: true, fmt: (v) => fmt("brl", v) },
-      { key: "frete_receita", label: "Frete/receita", num: true, fmt: (v) => fmt("pct", v) },
-      { key: "entregas", label: "Entregas", num: true, fmt: (v) => fmt("int", v) },
-    ], p.regioes);
-
-    // Nota × atraso
-    const npa = p.nota_por_atraso;
-    setSub("nota", npa.length > 1 ? `De ${F.nota1(npa[0].nota)} no prazo para ${F.nota1(npa[npa.length - 1].nota)} com ${npa[npa.length - 1].faixa} de atraso (escala 1–5).` : "Poucas avaliações no recorte.");
-    const plotNota = card("nota").querySelector("[data-plot]");
-    if (npa.length) Charts.columns(plotNota, {
-      data: npa, x: (d) => d.faixa, y: (d) => d.nota, color: () => accent, height: 230,
-      fmtAxis: (v) => F.nota1(v).replace(",0", ""), fmtLabel: F.nota1,
-      labelAt: (data) => data.map((_, i) => i),   // 6 colunas: valor no topo de cada uma
-      ariaLabel: "Nota média do cliente por faixa de dias de atraso",
-      tip: (d) => ({ title: d.faixa, rows: [{ key: "Nota média", value: fmt("nota", d.nota), color: accent }, { key: "Avaliações", value: fmt("int", d.respostas) }] }),
-    }); else plotNota.replaceChildren();
-    setTable("nota", [
-      { key: "faixa", label: "Atraso" },
-      { key: "nota", label: "Nota média", num: true, fmt: (v) => fmt("nota", v) },
-      { key: "respostas", label: "Avaliações", num: true, fmt: (v) => fmt("int", v) },
-    ], npa);
-
-    // Segmentos (barra segmentada alta + lista com frete/receita)
-    const segs = [...p.segmentos].sort((a, b) => (SEG_SLOT[a.segmento] || 9) - (SEG_SLOT[b.segmento] || 9));
-    const top2 = [...p.segmentos].slice(0, 2);
-    setSub("segmentos", top2.length === 2 ? `${top2[0].segmento} e ${top2[1].segmento} somam ${F.pct0(top2[0].pct + top2[1].pct)} da receita.` : "");
-    const plotSeg = card("segmentos").querySelector("[data-plot]");
-    Charts.segmentedBar(plotSeg, {
-      data: segs, label: (d) => d.segmento, share: (d) => d.pct, color: (d) => segColor(d.segmento), onColor: (d) => segOn(d.segmento),
-      fmtPct: F.pct0,
-      tip: (d) => ({ title: d.segmento, rows: [
-        { key: "Receita", value: fmt("brl", d.receita), color: segColor(d.segmento) },
-        { key: "Participação", value: fmt("pct", d.pct) },
-        { key: "Frete/receita", value: fmt("pct", d.frete_receita) },
-        { key: "Ticket médio", value: fmt("brl", d.ticket) },
-      ] }),
-    });
-    const cab = h("div", "seg-cab");
-    cab.append(h("span"), h("span", null, "Segmento"), h("span", null, "Receita"), h("span", null, "Frete/receita"));
-    const ul = h("ul", "seg-lista");
-    for (const s of segs) {
+    const r = payload.resumo;
+    const total = r.verde + r.amarelo + r.vermelho + r.sem_meta;
+    const titulo = h("div", "resumo-titulo");
+    titulo.append(h("h2", null, `${nomePais(payload.pais.id)} · ${rotRecorte(payload)}`),
+      h("span", "muted", t("ui.moeda", { visao: t(`visao.${payload.recorte.visao}`), m: payload.pais.moeda.codigo })));
+    const lista = h("ul", "resumo-lista");
+    for (const st of ["verde", "amarelo", "vermelho", "sem_meta"]) {
+      if (st === "sem_meta" && !r.sem_meta) continue;
       const li = h("li");
-      const sw = h("span", "sw"); sw.style.background = segColor(s.segmento);
-      const rec = h("span", "num"); rec.appendChild(h("strong", null, fmt("brl_compacto", s.receita)));
-      li.append(sw, h("span", null, s.segmento), rec, h("span", "num", fmt("pct", s.frete_receita)));
-      ul.appendChild(li);
+      li.append(statusIcon(st, 16), h("strong", null, String(r[st])), h("span", null, t(`curto.${st}`)));
+      lista.appendChild(li);
     }
-    plotSeg.append(cab, ul);
-    setTable("segmentos", [
-      { key: "segmento", label: "Segmento" },
-      { key: "receita", label: "Receita", num: true, fmt: (v) => fmt("brl", v) },
-      { key: "pct", label: "Participação", num: true, fmt: (v) => fmt("pct", v) },
-      { key: "frete_receita", label: "Frete/receita", num: true, fmt: (v) => fmt("pct", v) },
-      { key: "ticket", label: "Ticket médio", num: true, fmt: (v) => fmt("brl", v) },
-    ], segs);
+    // barra fina sem texto: as contagens ao lado carregam os números
+    const barra = h("div", "resumo-barra");
+    barra.setAttribute("role", "img");
+    barra.setAttribute("aria-label", t("ui.barra_aria", { v: r.verde, t: total, a: r.amarelo, r: r.vermelho }));
+    for (const st of ["verde", "amarelo", "vermelho", "sem_meta"]) {
+      if (!r[st]) continue;
+      const b = h("span");
+      b.style.flex = `${r[st]} 1 0`;
+      b.style.background = css(STATUS[st].color);
+      barra.appendChild(b);
+    }
+    box.append(titulo, lista, barra);
+  }
 
-    // CDs
-    const cds = p.cds;
-    if (cds.length) {
-      const med = cds.reduce((a, c) => a + c.lead_h * c.pedidos, 0) / cds.reduce((a, c) => a + c.pedidos, 0);
-      setSub("cds", `Horas entre o pedido e o despacho. Linha = média ponderada (${F.h(med)}).`);
-      Charts.hbars(card("cds").querySelector("[data-plot]"), {
-        data: cds, label: (d) => d.cd, value: (d) => d.lead_h, fmt: F.h, rowH: 30,
-        ref: { value: med, label: "Média" },
-        ariaLabel: "Tempo médio de expedição por centro de distribuição",
-        tip: (d) => ({ title: d.cd, rows: [
-          { key: "Expedição", value: F.h(d.lead_h), color: accent },
-          { key: "No prazo", value: fmt("pct", d.otd) },
-          { key: "Pedidos despachados", value: fmt("int", d.pedidos) },
-        ] }),
-      });
-    } else { setSub("cds", ""); card("cds").querySelector("[data-plot]").replaceChildren(); }
-    setTable("cds", [
-      { key: "cd", label: "CD" },
-      { key: "lead_h", label: "Expedição", num: true, fmt: (v) => (v == null ? "—" : F.h(v)) },
-      { key: "otd", label: "No prazo", num: true, fmt: (v) => fmt("pct", v) },
-      { key: "pedidos", label: "Pedidos", num: true, fmt: (v) => fmt("int", v) },
-    ], cds);
+  // ---- cartões -------------------------------------------------------------
+  function linhaMeta(k, moeda) {
+    const g = k.meta_crescimento != null ? I18N.num(k.meta_crescimento * 100, 0) : null;
+    if (k.meta == null) return g ? t("ui.meta_cresc_sem", { g }) : t("status.sem_meta");
+    const v = I18N.formatar(k.fmt, k.meta, moeda);
+    return g ? t("ui.meta_cresc", { v, g }) : t("ui.meta", { v });
+  }
+  function cartao(k) {
+    const moeda = payload.pais.moeda;
+    const nome = t(`kpi.${k.id}`), ajuda = t(`ajuda.${k.id}`);
+    const c = h("article", `card kpi st-${k.status}`);
+    const topo = h("div", "kpi-topo");
+    const rot = h("h3", "rotulo", nome);
+    const info = h("span", "info", "i"); info.title = ajuda; info.setAttribute("aria-label", ajuda); info.setAttribute("role", "img");
+    rot.appendChild(info);
+    topo.append(rot, pill(k.status));
 
-    // Scorecard
-    Charts.table($("#scorecard"), [
-      { key: "nome", label: "Transportadora", render: (r) => {
-        const d = h("div", "nome-cell");
-        d.append(h("span", null, r.nome), h("small", null, r.modal));
-        return d;
+    const valor = h("div", "valor", I18N.formatar(k.fmt, k.valor, moeda));
+    if (k.fmt === "moeda_compacto" && k.valor != null) valor.title = I18N.formatar("moeda", k.valor, moeda);
+
+    const meta = h("div", "kpi-meta", linhaMeta(k, moeda));
+    const delta = h("div", "delta");
+    const d = I18N.delta(k);
+    if (d == null) delta.appendChild(h("span", null, t("ui.sem_base")));
+    else {
+      const neutro = I18N.deltaNeutro(k);
+      const bom = (k.delta > 0) === (k.bom_quando === "up");
+      delta.classList.add(neutro ? "neutro" : bom ? "bom" : "ruim");
+      delta.append(h("strong", null, `${neutro ? "≈" : k.delta > 0 ? "▲" : "▼"} ${d}`),
+        h("span", null, rotComparacao(payload)));
+    }
+    const spark = h("div", "kpi-spark");
+    const rodape = h("div", "kpi-rodape");
+    rodape.append(meta, delta);
+    c.append(topo, valor, rodape, spark);
+    // sparkline depois de entrar no DOM (precisa da largura)
+    c._desenhar = () => Charts.sparkline(spark, {
+      points: k.spark.map((p) => ({ label: I18N.mesLabel(p.m), v: p.v })),
+      ref: k.meta_crescimento != null ? null : k.meta,      // meta relativa muda mês a mês: sem linha
+      refLabel: t("ui.meta_curta"), name: nome, fmt: (v) => I18N.formatar(k.fmt, v, moeda),
+      semDados: t("ui.sem_dados"),
+    });
+    return c;
+  }
+
+  function renderGrupos() {
+    const box = $("#grupos");
+    box.replaceChildren();
+    const cards = [];
+    for (const g of payload.grupos) {
+      const sec = h("section", "grupo");
+      sec.setAttribute("aria-labelledby", `g-${g.id}`);
+      const cab = h("div", "secao-titulo");
+      const tt = h("h2", null, t(`grupo.${g.id}`)); tt.id = `g-${g.id}`;
+      const cont = { verde: 0, amarelo: 0, vermelho: 0 };
+      g.kpis.forEach((k) => { if (k.status in cont) cont[k.status] += 1; });
+      cab.append(tt, h("p", "muted", contagem(cont)));
+      const grid = h("div", "kpis");
+      g.kpis.forEach((k) => { const c = cartao(k); cards.push(c); grid.appendChild(c); });
+      sec.append(cab, grid);
+      box.appendChild(sec);
+    }
+    $("#spark-nota")?.remove();
+    const nota = h("p", "muted spark-nota", t("ui.spark_nota", { jan: I18N.janela(payload.recorte.spark_janela) }));
+    nota.id = "spark-nota";
+    box.prepend(nota);
+    cards.forEach((c) => c._desenhar());
+  }
+
+  function renderTabela() {
+    const moeda = payload.pais.moeda;
+    const linhas = payload.grupos.flatMap((g) => g.kpis.map((k) => ({ ...k, grupo: t(`grupo.${g.id}`) })));
+    Charts.table($("#tabela"), [
+      { key: "grupo", label: t("ui.col_grupo") },
+      { key: "label", label: t("ui.col_kpi"), header: true, render: (k) => t(`kpi.${k.id}`) },
+      { key: "valor", label: t("ui.col_real"), num: true, render: (k) => I18N.formatar(k.fmt, k.valor, moeda) },
+      { key: "meta", label: t("ui.col_meta"), num: true, render: (k) => (k.meta == null ? linhaMeta(k, moeda) : I18N.formatar(k.fmt, k.meta, moeda)) },
+      { key: "status", label: t("ui.col_status"), render: (k) => {
+        const s = h("span", "gap-cell"); s.append(statusIcon(k.status, 13), document.createTextNode(t(`status.${k.status}`))); return s;
       } },
-      { key: "entregas", label: "Entregas", num: true, fmt: (v) => fmt("int", v) },
-      { key: "participacao", label: "Volume", num: true, fmt: (v) => fmt("pct", v) },
-      { key: "sla", label: "SLA", num: true, fmt: (v) => F.pct0(v) },
-      { key: "otd", label: "OTD", num: true, fmt: (v) => fmt("pct", v) },
-      { key: "gap", label: "Gap", num: true, render: (r) => {
-        const s = h("span", "gap-cell");
-        const sev = r.gap >= 0 ? "good" : r.gap >= -0.05 ? "warning" : r.gap >= -0.1 ? "serious" : "critical";
-        const ic = sevIcon(sev, 13);
-        ic.setAttribute("role", "img"); ic.setAttribute("aria-label", SEV[sev].label); ic.removeAttribute("aria-hidden");
-        s.append(ic, document.createTextNode(F.pp(r.gap)));
-        return s;
-      } },
-      { key: "custo_medio", label: "Custo médio", num: true, fmt: (v) => fmt("brl", v) },
-      { key: "avaria", label: "Avaria", num: true, fmt: (v) => fmt("pct", v) },
-      { key: "nota", label: "Nota", num: true, fmt: (v) => fmt("nota", v) },
-    ], tr, { sortable: true, initialSort: { key: "gap", dir: "asc" } });
+      { key: "ano_anterior", label: t("ui.col_ano_ant"), num: true, render: (k) => I18N.formatar(k.fmt, k.ano_anterior, moeda) },
+      { key: "delta", label: t("ui.col_var"), num: true, render: (k) => I18N.delta(k) ?? "—" },
+    ], linhas);
   }
 
   function render() {
-    const p = payload;
-    montarFiltros(p.filtros);
-    $("#meta-dados").textContent = `Dados até ${p.periodo.dados_ate} · atualizado ${p.periodo.atualizado_em}`;
-    $("#contexto-periodo").textContent = `${p.periodo.intervalo}${p.periodo.comparacao ? ` · variações ${p.periodo.comparacao}` : ""}`;
-    renderHero(p.hero);
-    renderKpis(p.kpis);
-    renderInsights(p.insights);
-    renderCharts();
+    const per = payload.periodo;
+    $("#meta-dados").textContent = t("ui.dados_ate", { d: I18N.data(per.dados_ate_iso), h: I18N.dataHora(per.atualizado_iso) });
+    renderAbas();
+    renderFiltros();
+    renderResumo();
+    $("#grupos").hidden = modoTabela;
+    $("#tabela").hidden = !modoTabela;
+    if (modoTabela) renderTabela(); else renderGrupos();
   }
 
   // ---- alternância de tabela -----------------------------------------------
-  document.addEventListener("click", (e) => {
-    const b = e.target.closest(".btn-tabela");
-    if (!b) return;
-    const fig = b.closest("figure");
-    const on = b.getAttribute("aria-pressed") !== "true";
-    b.setAttribute("aria-pressed", String(on));
-    fig.querySelector("[data-table]").hidden = !on;
-    fig.querySelector("[data-plot]").hidden = on;
-    const lg = fig.querySelector("[data-legend]"); if (lg) lg.hidden = on;
+  $("#btn-tabela").addEventListener("click", (e) => {
+    modoTabela = !modoTabela;
+    e.currentTarget.setAttribute("aria-pressed", String(modoTabela));
+    Charts.hideTip();
+    if (payload) render();
   });
 
   // ---- tema ----------------------------------------------------------------
+  const root = () => document.documentElement;
   $("#btn-tema").addEventListener("click", () => {
     const atual = root().dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
     const novo = atual === "dark" ? "light" : "dark";
@@ -460,17 +308,16 @@
     try { localStorage.setItem("tema", novo); } catch (e) { /* armazenamento indisponível */ }
     if (payload) render();
   });
-  function root() { return document.documentElement; }
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => payload && render());
 
-  // ---- redimensionamento ---------------------------------------------------
+  // ---- redimensionamento: redesenha as sparklines --------------------------
   let rt, lastW = 0;
   new ResizeObserver(([e]) => {
     const w = Math.round(e.contentRect.width);
-    if (!payload || w === lastW) return;
+    if (!payload || w === lastW || modoTabela) return;
     lastW = w;
     clearTimeout(rt);
-    rt = setTimeout(() => { Charts.hideTip(); renderCharts(); }, 120);
+    rt = setTimeout(() => { Charts.hideTip(); renderGrupos(); }, 120);
   }).observe($("#conteudo"));
 
   carregar();
