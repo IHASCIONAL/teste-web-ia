@@ -13,8 +13,8 @@ simultâneos, sem consultas desnecessárias ao banco nem chamadas desnecessária
 
 ## Guia para o próximo agente (leia primeiro)
 
-**Próximo passo:** F8 (scorecard 5 países) está pronta no código e testada localmente com dados em memória. Falta, com aprovação do usuário e **no mesmo momento**: recarregar o banco (`--recriar`), publicar o snapshot e fazer o deploy (ver F8 → Pendente). Chave da API já trocada no `.env`; falta trocá-la na Vercel.
-**Produção:** https://teste-web-ia.vercel.app (commit `3defb66`, branch `feat/agente-ia`, ainda não enviada ao GitHub nem integrada à `main`).
+**Próximo passo:** F8 em produção desde 28/11/2026. Conferir a próxima execução do Cron (09:00 UTC): deve responder `publicado: false`. Depois, F7.
+**Produção:** https://teste-web-ia.vercel.app (F8, commit `bb13176`, deployment `teste-web-n61c20ptp`, snapshot `20261128T185756Z`; branch `feat/agente-ia`, ainda não enviada ao GitHub nem integrada à `main`).
 O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Projeto Vercel já vinculado (`.vercel/`). Não pule fases sem combinar com o usuário. Ele conversa em português; responda em português.
 
 ### Mapa do código
@@ -388,16 +388,17 @@ agente continua e o catálogo foi reescrito.
 - [x] Testes locais com base gerada em memória (snapshot local, sem tocar o banco nem o Blob): API, tabs,
       tabela, ferramentas do agente, resposta pronta por regra (`sem_dados`) com gravação no Supabase.
 
-### Pendente (precisa do usuário)
-- [x] `ANTHROPIC_API_KEY` do `.env` trocada em 28/11 (a antiga foi recusada pela API) pela do projeto `claude_academy`.
-      Testado local: resposta pronta gerada pela IA e validada (México, "fora da meta", 8 s) e agente com
-      `resumo_painel` de 2 países + SQL (28 s).
-- [ ] Trocar a chave também na Vercel (Production e Preview): script sem segredo que lê o `.env`
-      (`vercel env remove` + `vercel env add ... --sensitive`), rodado pelo usuário com `!`. Vale a partir do próximo deploy.
-- [ ] **Virada, tudo junto:** `uv run gerar_dados_logistica.py --recriar --sem-snapshot` → deploy (preview, testar,
-      produção) → `uv run jobs/gerar_snapshot.py` (Blob). Se o banco mudar antes do deploy, o Cron das 09:00 UTC
-      publica um snapshot no formato antigo e o código novo não o lê (e vice-versa).
-- [ ] Commit da F8 (código pronto na working tree da branch `feat/agente-ia`).
+### Virada para produção (28/11/2026)
+- [x] Commit `bb13176`.
+- [x] `ANTHROPIC_API_KEY` trocada na Vercel (Production e Preview) por script sem segredo.
+- [x] Preview `teste-web-dntt5tx2m` publicado antes de mexer no banco.
+- [x] Banco recarregado pelo usuário (`--recriar --sem-snapshot`; o modo automático bloqueia o `--recriar`):
+      21 CDs, 33 transportadoras, 3.200 clientes, 80 mil pedidos, 76.981 entregas.
+- [x] Snapshot `20261128T185756Z` no Blob: 230 recortes, 12/12 textos pré-gerados (~19,5 mil tokens de entrada), 42 s.
+- [x] Preview testado: API (padrão, país/mês/visão, 400 inválido, Cron 401), resposta pronta armazenada (1,7 s),
+      agente com 2 bridges (13 s), página e estáticos.
+- [x] Produção (`teste-web-n61c20ptp` → https://teste-web-ia.vercel.app): API 0,2–0,9 s, página em claro 1280 e
+      escuro 390 px sem erros nem rolagem horizontal, troca de aba, agente com 2 bridges no chat.
 
 ---
 
