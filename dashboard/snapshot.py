@@ -3,7 +3,7 @@
 Layout no armazenamento (Vercel Blob privado em produção, pasta `.snapshot/` em dev):
 
     versoes/<versao>/painel.json.gz   scorecard de todos os recortes (país × mês × visão)
-    versoes/<versao>/fichas.json.gz   fichas do catálogo de perguntas, por recorte
+    versoes/<versao>/fichas.json.gz   fichas do catálogo de perguntas, por recorte e idioma
     versoes/<versao>/respostas/...    textos prontos do catálogo (gerados sob demanda)
     versoes/<versao>/base.duckdb      cópia das 5 tabelas para o SQL do agente
     versao_atual.json                 ponteiro: versão vigente + manifesto
@@ -199,9 +199,9 @@ class Leitor:
     def painel(self, pais: str, mes: str, visao: str) -> dict:
         return json.loads(self.painel_json(pais, mes, visao)[1])
 
-    def ficha(self, pid: str, pais: str, mes: str, visao: str) -> dict:
-        """Ficha de uma pergunta do catálogo. KeyError se pergunta ou recorte não existem."""
-        return self._pacote(ARQ_FICHAS)[1][chave_recorte(pais, mes, visao)][pid]
+    def ficha(self, pid: str, pais: str, mes: str, visao: str, lang: str = "pt") -> dict:
+        """Ficha de uma pergunta do catálogo no idioma. KeyError se pergunta ou recorte não existem."""
+        return self._pacote(ARQ_FICHAS)[1][chave_recorte(pais, mes, visao)][lang][pid]
 
     def arquivo_local(self, nome: str) -> tuple[str, Path]:
         """Baixa um arquivo da versão vigente para o disco temporário (uma vez por versão)."""

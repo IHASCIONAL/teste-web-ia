@@ -46,6 +46,7 @@ class Tool:
     parameters: dict                         # JSON Schema do input
     func: Callable[..., dict]
     resumir: Callable[[dict], dict]          # resumo curto do resultado, para o chat e o log
+    contexto: tuple[str, ...] = ()           # dados da requisição passados à função (não vêm do modelo), ex.: idioma
 
     def definicao(self) -> dict:
         """Formato que a API do Claude espera em `tools`."""
@@ -238,7 +239,7 @@ def base_fato():
 
 
 def gerar_bridge(kpi: str, pais: str, visao: str, quebra: str, objetivo: str,
-                 mes: str | None = None, comparacao: str = "ano_anterior") -> dict:
+                 mes: str | None = None, comparacao: str = "ano_anterior", idioma: str = "pt") -> dict:
     """Decompõe a variação de um KPI (vs ano ou mês anterior) e desenha o bridge para o usuário."""
     if not objetivo.strip():
         raise ValueError("objetivo não pode ser vazio: diga em uma frase o que o bridge explica.")
@@ -249,7 +250,7 @@ def gerar_bridge(kpi: str, pais: str, visao: str, quebra: str, objetivo: str,
     if mes is not None and not _MES.match(mes):
         raise ValueError(f"mes inválido: '{mes}'. Use o formato AAAA-MM, por exemplo 2026-10.")
     pais, mes, visao = snapshot.LEITOR.recorte(pais, mes, visao)
-    b = bridge.calcular(base_fato(), kpi, pais, mes, visao, quebra, comparacao)
+    b = bridge.calcular(base_fato(), kpi, pais, mes, visao, quebra, comparacao, idioma)
     return {**bridge.para_modelo(b),
             "_visual": {"tipo": "bridge", "titulo": f"{b['kpi_label']} · {b['pais']}",
                         "html": bridge.html(b), "documento": bridge.documento(b)}}
@@ -286,6 +287,7 @@ gerar_bridge_tool = Tool(
     func=gerar_bridge,
     resumir=lambda r: {"bridge": f"{r['kpi']} · {r['pais']} · {r['comparado_com']} → {r['periodo']}",
                        "passos": len(r["passos"])},
+    contexto=("idioma",),                    # rótulos e números do gráfico no idioma da tela
 )
 
 
@@ -322,15 +324,19 @@ def _conferir(tool: Tool, argumentos: Any) -> None:
             raise ValueError(f"{campo} inválido: '{valor}'. Use um de: {', '.join(esquema['enum'])}.")
 
 
-def executar(nome: str, argumentos: Any) -> tuple[str, bool, dict]:
-    """Roda uma chamada do modelo. Devolve (conteúdo do tool_result, is_error, resumo para o chat)."""
+def executar(nome: str, argumentos: Any, contexto: dict | None = None) -> tuple[str, bool, dict]:
+    """Roda uma chamada do modelo. Devolve (conteúdo do tool_result, is_error, resumo para o chat).
+
+    `contexto` traz dados da requisição (ex.: idioma); só as chaves que o Tool declara chegam à função.
+    """
     t0 = time.monotonic()
     tool = ALL_TOOLS.get(nome)
     try:
         if tool is None:
             raise ValueError(f"Ferramenta desconhecida: '{nome}'. Disponíveis: {', '.join(ALL_TOOLS)}.")
         _conferir(tool, argumentos)
-        resultado = tool.func(**argumentos)
+        extras = {k: v for k, v in (contexto or {}).items() if k in tool.contexto}
+        resultado = tool.func(**argumentos, **extras)
     except ValueError as e:
         msg = str(e)
         log.info("ferramenta %s ✗ %.0f ms · %s", nome, (time.monotonic() - t0) * 1000, msg)

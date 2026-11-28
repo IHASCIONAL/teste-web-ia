@@ -33,6 +33,7 @@ O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Proj
 | `dashboard/registro.py` | Grava `agente_interacoes` (toda pergunta) e `agente_avaliacoes` (nota 0–10, só a sessão que perguntou; limite de 100/h por sessão) |
 | `supabase/migrations/` | SQL das migrations aplicadas (fonte da verdade do esquema novo) |
 | `docs/consultas_qualidade.sql` | Consultas de revisão: resumo mensal, distribuição das notas, fila de nota ≤ 6, candidatas ao catálogo |
+| `dashboard/i18n.py` | Idiomas (pt padrão, en, es): fonte única dos textos (`TEXTOS`, chave → pt/en/es) e da formatação (números, compacto, meses, datas). A página recebe `pacote_cliente(lang)` embutido no HTML; `static/js/i18n.js` repete só as regras de formatação. Idioma: `?lang=` > cookie `idioma` > idioma do navegador |
 | `dashboard/bridge.py` | Bridge (cascata horizontal) da variação de um KPI vs ano ou mês anterior: `calcular()` decompõe por dimensão (impacto do grupo = N1_g/D1 − N0_g/D0; soma exata) ou volume × ticket (receita); `html()` gera SVG + tabela com tokens `--bridge-pos/neg/total` (azul↔vermelho validados); `documento()` gera a página independente |
 | `dashboard/agente.py` | Agente Claude: antes dele, `conversar()` tenta o catálogo (evento SSE `pronta`); prompt de sistema com as definições dos 20 KPIs, laço de ferramentas com streaming. Loga no terminal cada pergunta, iteração e chamada de ferramenta (logger `dashboard`, nível INFO) e emite `ferramenta_inicio` assim que o modelo começa uma chamada |
 | `dashboard/ferramentas.py` | Ferramentas do agente no padrão função + `Tool(name, description, parameters, func)` + registro `ALL_TOOLS`: `executar_sql` (DuckDB do snapshot, só leitura), `resumo_painel` (scorecard) e `gerar_bridge` (decomposição + gráfico). Uma ferramenta pode devolver `_visual` (HTML): `executar()` tira do que vai ao modelo e o agente envia ao chat no evento SSE `visual`. Funções validam e levantam `ValueError` com mensagem clara, que volta ao modelo como `is_error`; `executar()` confere o input contra o esquema (eager streaming não valida no servidor) |
@@ -401,6 +402,21 @@ agente continua e o catálogo foi reescrito.
       escuro 390 px sem erros nem rolagem horizontal, troca de aba, agente com 2 bridges no chat.
 
 ---
+
+## F9 — Idiomas (português, inglês, espanhol) — feito localmente em 28/11/2026
+
+- [x] Seletor de idioma no topo; troca recarrega com `?lang=` e o servidor lembra num cookie. Sem escolha, segue o navegador.
+- [x] Página, chat, mensagens do servidor, bridge e catálogo traduzidos. API do painel continua neutra (ids de mês,
+      datas ISO, `meta_crescimento`); a página monta os rótulos. Números no padrão de cada idioma (en 1,234.56 · "pp").
+- [x] Fichas do catálogo por idioma (`fichas.json.gz` foi de ~225 KB para ~1,1 MB); textos prontos com o idioma no
+      caminho (pt mantém o caminho antigo); só pt é pré-gerado. Agente recebe o idioma no contexto de cada mensagem;
+      `gerar_bridge` recebe o idioma pelo `contexto` do `Tool` (não vem do modelo).
+- [x] Bridge duplicado: o modelo chamava `gerar_bridge` duas vezes com quebras diferentes e títulos iguais. Prompt pede
+      um bridge por resposta, chamada idêntica na mesma resposta é recusada e o título diz a quebra.
+- [x] Testado local: en/es em claro/escuro, 1280 e 390 px, sem erros nem texto em português na página em inglês;
+      resposta pronta em inglês validada; agente + bridge em espanhol e em inglês.
+- [ ] Deploy: exige snapshot novo (fichas por idioma). O código em produção não lê o formato novo das fichas
+      (as respostas prontas cairiam para o agente até o deploy), então publicar snapshot e fazer o deploy juntos.
 
 ## Pendências que dependem do usuário
 

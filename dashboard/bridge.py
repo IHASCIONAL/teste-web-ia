@@ -20,7 +20,7 @@ import html as _html
 
 import pandas as pd
 
-from . import data
+from . import data, i18n
 
 MAX_GRUPOS = 6               # demais grupos viram "Outros"
 
@@ -82,7 +82,7 @@ def _por_grupo(defn, d0: pd.DataFrame, d1: pd.DataFrame, coluna: str) -> dict[st
 
 
 def calcular(base: pd.DataFrame, kpi: str, pais: str, mes: str, visao: str, quebra: str,
-             comparacao: str = "ano_anterior") -> dict:
+             comparacao: str = "ano_anterior", lang: str = i18n.PADRAO) -> dict:
     """Números do bridge. Levanta ValueError com mensagem clara se o pedido não fecha."""
     if quebra == "fatores" and kpi != "receita":
         raise ValueError("A quebra 'fatores' (volume × ticket) só existe para a receita. "
@@ -109,24 +109,25 @@ def calcular(base: pd.DataFrame, kpi: str, pais: str, mes: str, visao: str, queb
     if quebra == "fatores":
         p0, p1 = float(d0["ativo"].sum()), float(d1["ativo"].sum())
         t0, t1 = v0 / p0, v1 / p1
-        passos = [{"rotulo": "Volume de pedidos", "valor": (p1 - p0) * t0},
-                  {"rotulo": "Ticket médio", "valor": (t1 - t0) * p1}]
+        passos = [{"rotulo": i18n.t("bridge.volume", lang), "valor": (p1 - p0) * t0},
+                  {"rotulo": i18n.t("bridge.ticket", lang), "valor": (t1 - t0) * p1}]
     else:
         grupos = sorted(((g, v) for g, v in _por_grupo(defn, d0, d1, quebra).items() if abs(v) > 1e-12),
                         key=lambda t: abs(t[1]), reverse=True)
         principais, resto = grupos[:MAX_GRUPOS], grupos[MAX_GRUPOS:]
-        passos = sorted(({"rotulo": str(g), "valor": float(v)} for g, v in principais),
+        passos = sorted(({"rotulo": i18n.categoria(str(g), lang), "valor": float(v)} for g, v in principais),
                         key=lambda p: p["valor"], reverse=True)
         if resto:
-            passos.append({"rotulo": f"Outros ({len(resto)})", "valor": float(sum(v for _, v in resto))})
+            passos.append({"rotulo": i18n.t("bridge.outros", lang, n=len(resto)),
+                           "valor": float(sum(v for _, v in resto))})
 
     k = data.POR_ID[kpi]
     return {
-        "kpi": kpi, "kpi_label": k.label, "fmt": k.fmt, "bom_quando": k.bom_quando,
-        "pais": data.PAISES[pais]["nome"], "moeda": data.PAISES[pais]["moeda"],
-        "quebra": quebra, "quebra_label": QUEBRAS[quebra],
-        "atual_label": data.rotulo_janela(atual), "base_label": data.rotulo_janela(anterior),
-        "comparacao": COMPARACOES[comparacao],
+        "lang": lang, "kpi": kpi, "kpi_label": i18n.t(f"kpi.{kpi}", lang), "fmt": k.fmt, "bom_quando": k.bom_quando,
+        "pais": i18n.t(f"pais.{pais}", lang), "moeda": data.PAISES[pais]["moeda"],
+        "quebra": quebra, "quebra_label": i18n.t(f"bridge.q.{quebra}", lang),
+        "atual_label": i18n.rotulo_janela(atual, lang), "base_label": i18n.rotulo_janela(anterior, lang),
+        "comparacao": i18n.t(f"bridge.c.{comparacao}", lang),
         "inicio": v0, "fim": v1, "passos": passos,
         "efeito_mix": defn[0] == "razao" and quebra != "fatores",
     }
@@ -137,14 +138,14 @@ def calcular(base: pd.DataFrame, kpi: str, pais: str, mes: str, visao: str, queb
 # --------------------------------------------------------------------------- #
 
 def fmt_valor(b: dict, x: float) -> str:
-    return data.formatar(b["fmt"], x, b["moeda"])
+    return data.formatar(b["fmt"], x, b["moeda"], b["lang"])
 
 
 def fmt_impacto(b: dict, x: float) -> str:
     """Impacto com sinal, na unidade da variação do KPI (p.p. para percentuais)."""
     if b["fmt"] == "pct":
-        return data._pp(x)
-    corpo = data.formatar(b["fmt"], abs(x), b["moeda"])
+        return data._pp(x, b["lang"])
+    corpo = data.formatar(b["fmt"], abs(x), b["moeda"], b["lang"])
     negativo = x < 0 and any(c in "123456789" for c in corpo)     # −0 arredondado vira +0
     return ("−" if negativo else "+") + corpo
 
@@ -156,13 +157,15 @@ def favoravel(b: dict, x: float) -> bool:
 def para_modelo(b: dict) -> dict:
     """O que o modelo recebe: números já formatados, para citar sem recalcular."""
     return {
+        "idioma_da_resposta": i18n.IDIOMAS[b["lang"]]["resposta"],
         "kpi": b["kpi_label"], "pais": b["pais"],
         "periodo": b["atual_label"], "comparado_com": f"{b['base_label']} ({b['comparacao']})",
         "quebra": b["quebra_label"],
         "valor_inicial": fmt_valor(b, b["inicio"]), "valor_final": fmt_valor(b, b["fim"]),
         "variacao_total": fmt_impacto(b, b["fim"] - b["inicio"]),
         "passos": [{"fator": p["rotulo"], "impacto": fmt_impacto(b, p["valor"]),
-                    "efeito": "favorável" if favoravel(b, p["valor"]) else "desfavorável"} for p in b["passos"]],
+                    "efeito": i18n.t("fx.favoravel" if favoravel(b, p["valor"]) else "fx.desfavoravel", b["lang"])}
+                   for p in b["passos"]],
         **({"nota": "Impacto por grupo = contribuição para a variação do indicador; junta o desempenho do grupo "
                     "e a mudança do peso dele no total (efeito mix)."} if b["efeito_mix"] else {}),
         "exibicao": "O bridge já aparece para o usuário junto da sua resposta. Comente os 2 ou 3 fatores "
@@ -187,7 +190,7 @@ def _cortar(rotulo: str, limite: int = 19) -> str:
 
 
 def html(b: dict) -> str:
-    """Fragmento <figure> com o bridge (cascata horizontal em SVG) e a tabela equivalente.
+    """Fragmento <figure> com o bridge (cascata horizontal em SVG) e a tabela equivalente, no idioma de `b`.
 
     Horizontal de propósito: uma linha por fator (nome à esquerda, valor à direita) cabe no
     painel estreito do chat e continua legível em tela larga.
@@ -199,6 +202,7 @@ def html(b: dict) -> str:
         acum += p["valor"]
     linhas.append({"rotulo": b["atual_label"], "tipo": "total", "de": None, "ate": b["fim"]})
 
+    tx = lambda chave, **kw: i18n.t(chave, b["lang"], **kw)  # noqa: E731
     W, rot_w, val_w, row_h, top = 460, 136, 88, 30, 4
     x0, x1 = rot_w + 8, W - val_w - 10
     H = top + row_h * len(linhas) + 4
@@ -226,7 +230,7 @@ def html(b: dict) -> str:
             bom = favoravel(b, ln["valor"])
             cor = COR["pos"] if bom else COR["neg"]
             valor = fmt_impacto(b, ln["valor"])
-            dica = f'{ln["rotulo"]}: {valor} ({"favorável" if bom else "desfavorável"})'
+            dica = f'{ln["rotulo"]}: {valor} ({tx("fx.favoravel" if bom else "fx.desfavoravel")})'
         largura = max(2.0, xb - xa)
         peso = "650" if ln["tipo"] == "total" else "500"
         partes.append(f'<g><title>{_E(dica)}</title>'
@@ -241,29 +245,30 @@ def html(b: dict) -> str:
                           f'style="stroke:{COR["linha"]};stroke-width:1;stroke-dasharray:2 2"/>')
     partes.append("</svg>")
 
-    nota_eixo = f"Escala a partir de {fmt_valor(b, lo_eixo)}. " if lo_eixo > 0 else ""
-    nota_moeda = f"Valores na moeda local ({b['moeda']['codigo']})." if b["fmt"].startswith("moeda") else ""
-    nota_mix = ("Impacto de cada grupo = contribuição para a variação, incluindo a mudança do peso dele no total. "
-                if b["efeito_mix"] else "")
+    nota_eixo = tx("bridge.escala", v=fmt_valor(b, lo_eixo)) if lo_eixo > 0 else ""
+    nota_moeda = tx("bridge.moeda", m=b["moeda"]["codigo"]) if b["fmt"].startswith("moeda") else ""
+    nota_mix = tx("bridge.mix") if b["efeito_mix"] else ""
     linhas_tab = "".join(
         f'<tr><th scope="row">{_E(p["rotulo"])}</th><td class="n">{_E(fmt_impacto(b, p["valor"]))}</td>'
-        f'<td>{"Favorável" if favoravel(b, p["valor"]) else "Desfavorável"}</td></tr>' for p in b["passos"])
-    tabela = (f'<details class="bridge-tabela"><summary>Ver tabela</summary><table>'
-              f'<thead><tr><th scope="col">Fator</th><th scope="col" class="n">Impacto</th><th scope="col">Efeito</th></tr></thead>'
+        f'<td>{tx("bridge.favoravel" if favoravel(b, p["valor"]) else "bridge.desfavoravel")}</td></tr>' for p in b["passos"])
+    tabela = (f'<details class="bridge-tabela"><summary>{_E(tx("bridge.ver_tabela"))}</summary><table>'
+              f'<thead><tr><th scope="col">{_E(tx("bridge.col_fator"))}</th><th scope="col" class="n">{_E(tx("bridge.col_impacto"))}</th>'
+              f'<th scope="col">{_E(tx("bridge.col_efeito"))}</th></tr></thead>'
               f'<tbody><tr><th scope="row">{_E(b["base_label"])} ({_E(b["comparacao"])})</th>'
-              f'<td class="n">{_E(fmt_valor(b, b["inicio"]))}</td><td>Ponto de partida</td></tr>{linhas_tab}'
+              f'<td class="n">{_E(fmt_valor(b, b["inicio"]))}</td><td>{_E(tx("bridge.partida"))}</td></tr>{linhas_tab}'
               f'<tr><th scope="row">{_E(b["atual_label"])}</th><td class="n">{_E(fmt_valor(b, b["fim"]))}</td>'
-              f'<td>Variação total {_E(fmt_impacto(b, b["fim"] - b["inicio"]))}</td></tr></tbody></table></details>')
+              f'<td>{_E(tx("bridge.var_total", v=fmt_impacto(b, b["fim"] - b["inicio"])))}</td></tr></tbody></table></details>')
     legenda = (f'<span style="display:inline-flex;align-items:center;gap:5px"><i style="display:inline-block;width:10px;'
-               f'height:10px;border-radius:2px;background:{COR["pos"]}"></i>Favorável</span>'
+               f'height:10px;border-radius:2px;background:{COR["pos"]}"></i>{_E(tx("bridge.favoravel"))}</span>'
                f'<span style="display:inline-flex;align-items:center;gap:5px"><i style="display:inline-block;width:10px;'
-               f'height:10px;border-radius:2px;background:{COR["neg"]}"></i>Desfavorável</span>'
+               f'height:10px;border-radius:2px;background:{COR["neg"]}"></i>{_E(tx("bridge.desfavoravel"))}</span>'
                f'<span style="display:inline-flex;align-items:center;gap:5px"><i style="display:inline-block;width:10px;'
-               f'height:10px;border-radius:2px;background:{COR["total"]}"></i>Total do período</span>')
+               f'height:10px;border-radius:2px;background:{COR["total"]}"></i>{_E(tx("bridge.total"))}</span>')
     return (f'<figure class="bridge" style="margin:0">'
             f'<figcaption style="margin-bottom:6px"><strong style="font-size:14px;color:{COR["texto"]}">{_E(_titulo(b))}</strong>'
-            f'<span style="display:block;font-size:12px;color:{COR["texto2"]}">{_E(b["pais"])} · por {_E(b["quebra_label"].lower())}'
-            f' · vs {_E(b["comparacao"])} · variação {_E(fmt_impacto(b, b["fim"] - b["inicio"]))}</span></figcaption>'
+            f'<span style="display:block;font-size:12px;color:{COR["texto2"]}">'
+            f'{_E(tx("bridge.legenda", pais=b["pais"], q=b["quebra_label"], c=b["comparacao"], v=fmt_impacto(b, b["fim"] - b["inicio"])))}'
+            f'</span></figcaption>'
             f'<div style="display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:{COR["texto2"]};margin-bottom:4px">{legenda}</div>'
             + "".join(partes)
             + f'<p style="font-size:11.5px;color:{COR["muted"]};margin:6px 0 0">{_E(nota_eixo + nota_mix + nota_moeda)}</p>'
@@ -271,13 +276,16 @@ def html(b: dict) -> str:
 
 
 def _titulo(b: dict) -> str:
-    return f"{b['kpi_label']}: {b['base_label']} → {b['atual_label']}"
+    """O título diz a quebra: dois bridges do mesmo KPI nunca parecem iguais."""
+    quebra = (i18n.t("bridge.titulo_fatores", b["lang"]) if b["quebra"] == "fatores"
+              else i18n.t("bridge.titulo_por", b["lang"], q=b["quebra_label"]))
+    return f"{b['kpi_label']} {quebra}: {b['base_label']} → {b['atual_label']}"
 
 
 def documento(b: dict) -> str:
     """Página HTML independente (abrir em nova aba / baixar), com tema claro e escuro."""
     return f"""<!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="{i18n.IDIOMAS[b['lang']]['html']}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{_E(_titulo(b))} · {_E(b['pais'])}</title>
 <style>
 :root {{ color-scheme: light; --page:#f9f9f7; --surface-1:#fcfcfb; --text-primary:#0b0b0b; --text-secondary:#52514e;

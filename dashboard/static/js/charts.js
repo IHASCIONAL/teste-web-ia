@@ -58,7 +58,7 @@ const Charts = (() => {
 
   // =========================================================================
   // Sparkline: série mensal, período atual no acento, meta tracejada opcional.
-  // o = { points: [{label, v}], ref?: number, fmt: (v) => string, name: string, refLabel?: string }
+  // o = { points: [{label, v}], ref?: number, fmt: (v) => string, name: string, refLabel?: string, semDados?: string }
   // =========================================================================
   function sparkline(container, o) {
     container.replaceChildren();
@@ -102,7 +102,7 @@ const Charts = (() => {
       cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
       if (p.v != null) { dot.setAttribute("cx", x(i)); dot.setAttribute("cy", y(p.v)); dot.setAttribute("visibility", "visible"); }
       else dot.setAttribute("visibility", "hidden");
-      const rows = [{ key: o.name, value: p.v == null ? "sem dados" : o.fmt(p.v), color: i === last ? css("--series-1") : css("--deemph") }];
+      const rows = [{ key: o.name, value: p.v == null ? (o.semDados || "—") : o.fmt(p.v), color: i === last ? css("--series-1") : css("--deemph") }];
       if (o.ref != null) rows.push({ key: o.refLabel || "Meta", value: o.fmt(o.ref) });
       fillTip(p.label, rows);
       placeTip(e.clientX, e.clientY);

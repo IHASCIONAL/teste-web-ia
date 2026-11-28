@@ -27,7 +27,9 @@ from datetime import datetime, timezone
 
 import anthropic
 
-from . import catalogo, snapshot
+from datetime import datetime as _dt
+
+from . import catalogo, i18n, snapshot
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +55,7 @@ Forma:
 - Depois, de 2 a 4 tópicos curtos com os números de apoio.
 - Se a ficha permitir, feche com uma linha "**Recomendação:** ..." prática.
 - Se a ficha tiver "premissas" ou "observacao", respeite-as no texto.
-- No máximo 130 palavras, português do Brasil, markdown simples (negrito e listas; sem títulos nem tabelas).
+- No máximo 130 palavras, no idioma indicado em "Idioma da resposta", markdown simples (negrito e listas; sem títulos nem tabelas).
 - Não repita a pergunta, o período ou as datas dos dados: a interface já mostra esse cabeçalho."""
 
 _NUM = re.compile(r"\d+(?:[.,]\d+)*")
@@ -74,8 +76,9 @@ def _slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", s).strip("-")
 
 
-def caminho_resposta(versao: str, pid: str, pais: str, mes: str, visao: str) -> str:
-    return snapshot.caminho(versao, f"respostas/{pid}/{_slug(pais)}__{_slug(mes)}__{_slug(visao)}.json")
+def caminho_resposta(versao: str, pid: str, pais: str, mes: str, visao: str, lang: str = i18n.PADRAO) -> str:
+    sufixo = "" if lang == i18n.PADRAO else f"__{lang}"      # pt mantém o caminho de antes
+    return snapshot.caminho(versao, f"respostas/{pid}/{_slug(pais)}__{_slug(mes)}__{_slug(visao)}{sufixo}.json")
 
 
 class TextoInvalido(Exception):
@@ -92,10 +95,10 @@ def cliente() -> anthropic.Anthropic:
     return _cliente
 
 
-def gerar_texto(pergunta: catalogo.Pergunta, ficha: dict, recorte: str) -> dict:
+def gerar_texto(pergunta: catalogo.Pergunta, ficha: dict, recorte: str, lang: str = i18n.PADRAO) -> dict:
     """Pede o texto ao Claude e valida. Levanta TextoInvalido após TENTATIVAS."""
-    conteudo = (f"Pergunta: {pergunta.texto}\nRecorte: {recorte}\n\nFICHA (JSON):\n"
-                + json.dumps(ficha, ensure_ascii=False, indent=1))
+    conteudo = (f"Idioma da resposta: {i18n.IDIOMAS[lang]['resposta']}\nPergunta: {pergunta.texto(lang)}\n"
+                f"Recorte: {recorte}\n\nFICHA (JSON):\n" + json.dumps(ficha, ensure_ascii=False, indent=1))
     mensagens = [{"role": "user", "content": conteudo}]
     uso = {"entrada": 0, "saida": 0}
     t0 = time.monotonic()
@@ -116,7 +119,7 @@ def gerar_texto(pergunta: catalogo.Pergunta, ficha: dict, recorte: str) -> dict:
         if resp.stop_reason == "max_tokens":
             raise TextoInvalido("texto truncado")
         texto = "".join(b.text for b in resp.content if b.type == "text").strip()
-        ruins = numeros_invalidos(texto, ficha, pergunta.texto + " " + recorte)
+        ruins = numeros_invalidos(texto, ficha, pergunta.texto(lang) + " " + recorte)
         if texto and not ruins:
             return {"texto": texto, "modelo": resp.model, "tentativas": tentativa, "tokens": uso,
                     "duracao_ms": int((time.monotonic() - t0) * 1000)}
@@ -131,9 +134,10 @@ def gerar_texto(pergunta: catalogo.Pergunta, ficha: dict, recorte: str) -> dict:
     raise TextoInvalido(f"números fora da ficha: {sorted(ruins)}")
 
 
-def descrever_recorte(p: dict) -> str:
+def descrever_recorte(p: dict, lang: str = i18n.PADRAO) -> str:
     r = p["recorte"]
-    return f"{p['pais']['nome']} · {r['label']} · {r['visao_label'].lower()}"
+    janela = i18n.rotulo_janela([catalogo.mes_idx(m) for m in r["janela"]], lang)
+    return f"{i18n.t('pais.' + p['pais']['id'], lang)} · {janela} · {i18n.t('visao.' + r['visao'], lang).lower()}"
 
 
 class Respostas:
@@ -155,7 +159,7 @@ class Respostas:
         with self._lock:
             return self._locks.setdefault(chave, threading.Lock())
 
-    def obter(self, pid: str, pais: str, mes: str, visao: str) -> dict | None:
+    def obter(self, pid: str, pais: str, mes: str, visao: str, lang: str = i18n.PADRAO) -> dict | None:
         """Resposta pronta (com cabeçalho) ou None se deve ir para o agente.
 
         KeyError se a pergunta ou o recorte não existem.
@@ -163,16 +167,18 @@ class Respostas:
         pergunta = catalogo.POR_ID[pid]
         p = self._leitor.painel(pais, mes, visao)
         versao = p["versao_dados"]
-        ficha = self._leitor.ficha(pid, pais, mes, visao)
+        ficha = self._leitor.ficha(pid, pais, mes, visao, lang)
+        per = p["periodo"]
         cabecalho = {
-            "pergunta_id": pid, "pergunta": pergunta.texto, "recorte": descrever_recorte(p),
-            "dados_ate": p["periodo"]["dados_ate"], "atualizado_em": p["periodo"]["atualizado_em"],
-            "versao_dados": versao,
+            "pergunta_id": pid, "pergunta": pergunta.texto(lang), "recorte": descrever_recorte(p, lang),
+            "dados_ate": i18n.data_curta(_dt.fromisoformat(per["dados_ate_iso"]), lang),
+            "atualizado_em": i18n.data_hora(_dt.fromisoformat(per["atualizado_iso"]), lang),
+            "versao_dados": versao, "idioma": lang,
         }
         if "sem_dados" in ficha:
             return {**cabecalho, "texto": ficha["sem_dados"], "fonte": "regra"}
 
-        chave = (versao, pid, pais, mes, visao)
+        chave = (versao, pid, pais, mes, visao, lang)
         with self._lock:
             if chave in self._mem:
                 r = self._mem[chave]
@@ -183,14 +189,14 @@ class Respostas:
                 if chave in self._mem:
                     r = self._mem[chave]
                     return {**cabecalho, **r, "fonte": "cache"} if r else None
-            caminho = caminho_resposta(versao, pid, pais, mes, visao)
+            caminho = caminho_resposta(versao, pid, pais, mes, visao, lang)
             bruto = self._leitor.armazem.ler(caminho)
             if bruto is not None:
                 r = json.loads(bruto)
                 self._guardar(chave, r)
                 return {**cabecalho, **r, "fonte": "armazenada"}
             try:
-                r = gerar_texto(pergunta, ficha, cabecalho["recorte"])
+                r = gerar_texto(pergunta, ficha, cabecalho["recorte"], lang)
             except TextoInvalido as e:
                 log.warning("Pergunta %s (%s) vai para o agente: %s", pid, cabecalho["recorte"], e)
                 self._guardar(chave, None)
@@ -210,7 +216,11 @@ def gravar(armazem: snapshot.Armazem, caminho: str, resposta: dict) -> None:
 
 
 def pre_gerar(armazem: snapshot.Armazem, versao: str, painel_padrao: dict, fichas_padrao: dict) -> dict:
-    """Gera os textos do recorte padrão (chamado pelo job antes de trocar o ponteiro)."""
+    """Gera os textos do recorte padrão em português (chamado pelo job antes de trocar o ponteiro).
+
+    `fichas_padrao` vem por idioma; inglês e espanhol são gerados sob demanda.
+    """
+    fichas_padrao = fichas_padrao[i18n.PADRAO]
     from concurrent.futures import ThreadPoolExecutor
 
     if not os.environ.get("ANTHROPIC_API_KEY"):

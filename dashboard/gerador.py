@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 import psycopg
 
-from . import catalogo, data, respostas, snapshot
+from . import catalogo, data, i18n, respostas, snapshot
 
 log = logging.getLogger(__name__)
 
@@ -125,10 +125,11 @@ def publicar(armazem: snapshot.Armazem, tabelas: dict[str, pd.DataFrame], fato: 
         p["versao_dados"] = versao
         recortes[snapshot.chave_recorte(pais, mes, visao)] = p
     for (pais, mes, visao), p in calculados.items():
-        ctx = catalogo.Contexto(cur=data.fatia(base, pais, mes, visao),
-                                paises={q: calculados[(q, mes, visao)] for q in info["paises"]
-                                        if (q, mes, visao) in calculados})
-        fichas[snapshot.chave_recorte(pais, mes, visao)] = catalogo.fichas(p, ctx)
+        cur = data.fatia(base, pais, mes, visao)
+        outros = {q: calculados[(q, mes, visao)] for q in info["paises"] if (q, mes, visao) in calculados}
+        # uma ficha por idioma: números e rótulos já no formato de cada um
+        fichas[snapshot.chave_recorte(pais, mes, visao)] = {
+            lang: catalogo.fichas(p, catalogo.Contexto(cur=cur, paises=outros, lang=lang)) for lang in i18n.IDIOMAS}
     t_calculo = time.monotonic() - t0 - t_banco
 
     def comprimir(conteudo: dict) -> bytes:

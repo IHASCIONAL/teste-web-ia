@@ -20,7 +20,8 @@
   // perguntas do catálogo (resposta pronta, nível 1: vão com o id) + um exemplo livre para o agente
   let SUGESTOES = [];
   try { SUGESTOES = JSON.parse($("#sugestoes")?.textContent || "[]"); } catch { /* sem sugestões */ }
-  SUGESTOES.push({ texto: "Compare a Black Friday de 2025 com a de 2024." });
+  SUGESTOES.push({ texto: I18N.t("chat.exemplo_livre") });
+  const { t } = I18N;
 
   // gráfico gerado por uma ferramenta (ex.: bridge): HTML/SVG do servidor, sanitizado de novo aqui
   function visual(d) {
@@ -29,13 +30,13 @@
     if (window.DOMPurify) {
       area.innerHTML = DOMPurify.sanitize(d.html, { USE_PROFILES: { html: true, svg: true } });
     } else {
-      area.appendChild(h("p", "muted", "Não foi possível exibir o gráfico aqui. Use \"Abrir em nova aba\"."));
+      area.appendChild(h("p", "muted", t("chat.visual_erro")));
     }
     const acoes = h("div", "visual-acoes");
     const url = URL.createObjectURL(new Blob([d.documento], { type: "text/html" }));
-    const abrir = h("a", "btn-ghost", "Abrir em nova aba");
+    const abrir = h("a", "btn-ghost", t("chat.abrir_aba"));
     abrir.href = url; abrir.target = "_blank"; abrir.rel = "noopener";
-    const baixar = h("a", "btn-ghost", "Baixar HTML");
+    const baixar = h("a", "btn-ghost", t("chat.baixar"));
     baixar.href = url;
     baixar.download = `${(d.titulo || "grafico").normalize("NFD").replace(/[^\w]+/g, "-").replace(/^-|-$/g, "").toLowerCase()}.html`;
     acoes.append(abrir, baixar);
@@ -63,8 +64,8 @@
     lista.replaceChildren();
     const w = h("div", "agente-vazio");
     w.append(
-      h("p", "agente-vazio-titulo", "Pergunte qualquer coisa sobre a operação"),
-      h("p", "muted", "O agente consulta a base dos 5 países (pedidos, entregas, clientes, CDs e transportadoras) e responde com números. Ele considera o país, o mês e a visão que estão na tela."),
+      h("p", "agente-vazio-titulo", t("chat.vazio_titulo")),
+      h("p", "muted", t("chat.vazio_texto")),
     );
     const chips = h("div", "agente-sugestoes");
     SUGESTOES.forEach((s) => {
@@ -104,11 +105,11 @@
   function respostaPronta(resp, corpo, d, textoOriginal) {
     const cab = h("div", "pronta-cab");
     const l1 = h("p", "pronta-resp");
-    l1.append(h("span", "pronta-rotulo", "Respondendo: "), h("strong", null, d.pergunta), document.createTextNode(` · ${d.recorte}`));
-    cab.append(l1, h("p", "pronta-dados", `Dados até ${d.dados_ate} · atualizado em ${d.atualizado_em}`));
+    l1.append(h("span", "pronta-rotulo", t("chat.respondendo")), h("strong", null, d.pergunta), document.createTextNode(` · ${d.recorte}`));
+    cab.append(l1, h("p", "pronta-dados", t("chat.dados_pronta", { d: d.dados_ate, h: d.atualizado_em })));
     resp.insertBefore(cab, corpo);
     renderMarkdown(corpo, d.texto);
-    const b = h("button", "btn-ghost pronta-agente", "Não era isso? Perguntar ao analista");
+    const b = h("button", "btn-ghost pronta-agente", t("chat.nao_era"));
     b.type = "button";
     b.addEventListener("click", () => {
       if (ocupado) return;
@@ -122,35 +123,35 @@
   function avaliacao(interacaoId) {
     const caixa = h("div", "avaliacao");
     const tituloId = `aval-${interacaoId}`;
-    const titulo = h("p", "aval-titulo", "Quanto esta resposta ajudou?"); titulo.id = tituloId;
+    const titulo = h("p", "aval-titulo", t("chat.aval_titulo")); titulo.id = tituloId;
     const escala = h("div", "aval-escala"); escala.setAttribute("role", "group"); escala.setAttribute("aria-labelledby", tituloId);
-    const pontas = h("div", "aval-pontas"); pontas.append(h("span", null, "0 · Nada"), h("span", null, "Muito · 10"));
+    const pontas = h("div", "aval-pontas"); pontas.append(h("span", null, t("chat.aval_nada")), h("span", null, t("chat.aval_muito")));
     const form = h("form", "aval-coment"); form.hidden = true;
     const txt = h("textarea"); txt.maxLength = 1000; txt.rows = 2;
-    txt.placeholder = "Comentário (opcional): o que faltou ou sobrou?"; txt.setAttribute("aria-label", "Comentário sobre a resposta");
-    const btn = h("button", "btn-ghost", "Enviar"); btn.type = "submit";
+    txt.placeholder = t("chat.aval_coment"); txt.setAttribute("aria-label", t("chat.aval_coment_aria"));
+    const btn = h("button", "btn-ghost", t("chat.enviar")); btn.type = "submit";
     form.append(txt, btn);
     const st = h("p", "aval-status muted"); st.setAttribute("aria-live", "polite");
     let nota = null;
 
     async function salvar(comComentario) {
-      st.textContent = "Salvando…";
+      st.textContent = t("chat.salvando");
       try {
         const r = await fetch("/api/avaliacao", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ interacao_id: interacaoId, sessao_anonima: sessao, nota,
+          body: JSON.stringify({ interacao_id: interacaoId, sessao_anonima: sessao, nota, idioma: I18N.lang,
                                  comentario: txt.value.trim() || null }),
         });
         const j = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(j.erro || `HTTP ${r.status}`);
-        st.textContent = comComentario ? "Obrigado pelo comentário!" : "Obrigado!";
-      } catch (e) { st.textContent = `Não foi possível salvar: ${e.message}`; }
+        st.textContent = comComentario ? t("chat.obrigado_coment") : t("chat.obrigado");
+      } catch (e) { st.textContent = t("chat.nao_salvou", { e: e.message }); }
     }
 
     for (let n = 0; n <= 10; n++) {
       const b = h("button", "aval-nota", String(n)); b.type = "button";
       b.setAttribute("aria-pressed", "false");
-      b.setAttribute("aria-label", `Nota ${n} de 10`);
+      b.setAttribute("aria-label", t("chat.nota_aria", { n }));
       b.addEventListener("click", () => {
         nota = n;
         escala.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
@@ -172,14 +173,14 @@
     campo.value = ""; campo.style.height = "auto";
     $(".agente-vazio", lista)?.remove();
 
-    if (opcoes.forcar) lista.appendChild(h("p", "msg-encaminhada muted", "Encaminhado ao analista de IA"));
+    if (opcoes.forcar) lista.appendChild(h("p", "msg-encaminhada muted", t("chat.encaminhado")));
     else lista.appendChild(h("div", "msg msg-usuario", texto));
     const resp = h("div", "msg msg-agente");
     const atividade = h("div", "atividade");
     const visuais = h("div", "visuais");
     const corpo = h("div", "md");
     const status = h("div", "status-agente");
-    status.append(h("span", "pulso"), h("span", null, "Analisando…"));
+    status.append(h("span", "pulso"), h("span", null, t("chat.analisando")));
     resp.append(atividade, visuais, corpo, status);
     lista.appendChild(resp);
     rolar();
@@ -199,13 +200,13 @@
         ferramentas[d.id] = item;
       }
       item.querySelector(".passo-rotulo").textContent = rotulo;
-      item.querySelector(".passo-rotulo").title = `Ferramenta: ${d.nome}`;
+      item.querySelector(".passo-rotulo").title = t("chat.ferramenta", { n: d.nome });
       rolar();
       return item;
     };
 
     try {
-      const filtros = window.painelFiltros ? window.painelFiltros() : {};
+      const filtros = window.painelFiltros ? window.painelFiltros() : { idioma: I18N.lang };
       const r = await fetch("/api/agente", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -246,16 +247,16 @@
           } else if (evento === "ferramenta_inicio") {
             // o modelo começou a escrever a chamada: o passo aparece já, ainda sem argumentos
             status.hidden = false;
-            status.lastChild.textContent = "Preparando consulta…";
-            passo(d, d.nome === "executar_sql" ? "Escrevendo consulta SQL…" : "Escolhendo o scorecard…");
+            status.lastChild.textContent = t("chat.preparando");
+            passo(d, t(`chat.prep_${d.nome}`));
           } else if (evento === "ferramenta") {
             status.hidden = false;
-            status.lastChild.textContent = "Consultando os dados…";
-            const rot = d.objetivo || (d.nome === "executar_sql" ? "Consulta SQL" : "Lendo o scorecard");
+            status.lastChild.textContent = t("chat.consultando");
+            const rot = d.objetivo || t(`chat.rot_${d.nome}`);
             const item = passo(d, rot);
             item.querySelector(".passo-icone").textContent = "◷";
             if (d.sql) { const pre = h("pre"); pre.textContent = d.sql; item.appendChild(pre); }
-            else if (d.args) item.appendChild(h("p", "muted", `resumo_painel · ${d.args.pais} · ${d.args.mes || "mês mais recente"} · ${d.args.visao}`));
+            else if (d.args) item.appendChild(h("p", "muted", `resumo_painel · ${d.args.pais} · ${d.args.mes || t("chat.mes_recente")} · ${d.args.visao}`));
             rolar();
           } else if (evento === "resultado") {
             const item = ferramentas[d.id];
@@ -263,10 +264,10 @@
               item.querySelector(".passo-icone").textContent = d.erro ? "!" : "✓";
               item.classList.add(d.erro ? "falhou" : "ok");
               item.querySelector(".passo-res").textContent =
-                d.erro ? "erro, corrigindo" : d.linhas != null ? `${d.linhas} ${d.linhas === 1 ? "linha" : "linhas"}` : d.recorte || "";
+                d.erro ? t("chat.erro_passo") : d.linhas != null ? (d.linhas === 1 ? t("chat.linha") : t("chat.linhas", { n: d.linhas })) : d.recorte || d.bridge || "";
             }
-            if (d.erro) { const p = h("p", "muted"); p.textContent = `Erro devolvido ao modelo: ${d.erro}`; item?.appendChild(p); }
-            status.lastChild.textContent = "Analisando…";
+            if (d.erro) { const p = h("p", "muted"); p.textContent = t("chat.erro_modelo", { e: d.erro }); item?.appendChild(p); }
+            status.lastChild.textContent = t("chat.analisando");
           } else if (evento === "visual") {
             visuais.appendChild(visual(d));
             rolar();
@@ -278,7 +279,7 @@
       if (md !== null) pintar();
       if (interacaoId) resp.appendChild(avaliacao(interacaoId));
     } catch (e) {
-      const erro = h("div", "msg-erro", e.message || "Falha ao falar com o agente.");
+      const erro = h("div", "msg-erro", e.message || t("chat.falha"));
       resp.appendChild(erro);
     } finally {
       status.remove();

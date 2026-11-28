@@ -21,6 +21,7 @@ from dataclasses import dataclass
 import pandas as pd
 import psycopg
 
+from . import i18n
 from . import metas as metas_mod
 
 FACT_SQL = """
@@ -360,6 +361,8 @@ def scorecards(base: pd.DataFrame, custos: dict[str, float], gerado_em: pd.Times
     por_pais = {p: base[base["pais"] == PAISES[p]["nome"]] for p in paises_presentes}
 
     atualizado = gerado_em.tz_convert("America/Sao_Paulo").strftime("%d/%m/%Y %H:%M")
+    atualizado_iso = gerado_em.tz_convert("America/Sao_Paulo").strftime("%Y-%m-%dT%H:%M")
+    dados_ate_iso = base["data_pedido"].max().date().isoformat()
     dados_ate = base["data_pedido"].max().strftime("%d/%m/%Y")
     lista_meses = [{"id": mes_id(m), "label": mes_label(m)} for m in reversed(meses)]
     lista_paises = [{"id": p, "nome": PAISES[p]["nome"]} for p in paises_presentes]
@@ -382,13 +385,16 @@ def scorecards(base: pd.DataFrame, custos: dict[str, float], gerado_em: pd.Times
                         v = atual[k.id]
                         va = ant[k.id] if ant else None
                         meta, regra = _meta(k, pais, va)
+                        tipo_meta = metas_mod.META[pais].get(k.id, (None, None))
                         itens.append({
                             "id": k.id, "label": k.label, "ajuda": k.ajuda, "fmt": k.fmt,
                             "bom_quando": k.bom_quando, "delta_tipo": k.delta_tipo,
                             "valor": v, "meta": _num(meta), "meta_regra": regra,
+                            "meta_crescimento": tipo_meta[1] if tipo_meta[0] == "crescimento" else None,
                             "status": _status(k, v, _num(meta)),
                             "ano_anterior": va, "delta": _delta(k, v, va),
-                            "spark": [{"mes": mes_label(x), "v": m_de(pais, (x,))[k.id]} for x in spark_meses],
+                            "spark": [{"m": mes_id(x), "mes": mes_label(x), "v": m_de(pais, (x,))[k.id]}
+                                      for x in spark_meses],
                         })
                     grupos.append({"id": gid, "nome": gnome, "kpis": itens})
 
@@ -408,8 +414,13 @@ def scorecards(base: pd.DataFrame, custos: dict[str, float], gerado_em: pd.Times
                         "visao_label": VISOES[visao],
                         "comparacao": f"vs {rotulo_janela(list(jan_ant))}" if comparavel else None,
                         "spark_label": f"{rotulo_janela(spark_meses)}, mês a mês",
+                        # neutros (a página monta os rótulos no idioma escolhido)
+                        "janela": [mes_id(x) for x in jan],
+                        "janela_ant": [mes_id(x) for x in jan_ant] if comparavel else None,
+                        "spark_janela": [mes_id(x) for x in spark_meses],
                     },
-                    "periodo": {"atualizado_em": atualizado, "dados_ate": dados_ate},
+                    "periodo": {"atualizado_em": atualizado, "dados_ate": dados_ate,
+                                "atualizado_iso": atualizado_iso, "dados_ate_iso": dados_ate_iso},
                     "resumo": contagem,
                     "grupos": grupos,
                 }
@@ -437,65 +448,60 @@ def kpi_de(p: dict, kid: str) -> dict:
 # Formatação pt-BR (usada pelas fichas do catálogo)
 # --------------------------------------------------------------------------- #
 
-def _pct(x: float, casas: int = 1) -> str:
-    return f"{x * 100:.{casas}f}%".replace(".", ",")
+def _pct(x: float, casas: int = 1, lang: str = i18n.PADRAO) -> str:
+    return i18n.num(x * 100, casas, lang) + "%"
 
 
-def _pp(x: float) -> str:
+def _pp(x: float, lang: str = i18n.PADRAO) -> str:
     v = round(x * 100, 1) + 0.0          # + 0.0: −0,0 vira +0,0
-    return f"{v:+.1f}".replace(".", ",").replace("-", "−") + " p.p."
+    return ("−" if v < 0 else "+") + i18n.num(abs(v), 1, lang) + " " + i18n.IDIOMAS[lang]["pp"]
 
 
-def _dec(x: float, casas: int = 1) -> str:
-    return f"{x:.{casas}f}".replace(".", ",")
+def _dec(x: float, casas: int = 1, lang: str = i18n.PADRAO) -> str:
+    return i18n.num(x, casas, lang)
 
 
-def _int(x: float) -> str:
-    return f"{int(round(x)):,}".replace(",", ".")
+def _int(x: float, lang: str = i18n.PADRAO) -> str:
+    return i18n.num(round(x), 0, lang)
 
 
-def _sinal(texto: str) -> str:
-    return texto if texto.startswith(("−", "-")) else "+" + texto
+def moeda(x: float, m: dict, lang: str = i18n.PADRAO) -> str:
+    return f"{'−' if x < 0 else ''}{m['simbolo']} {i18n.num(abs(x), m['casas'], lang)}"
 
 
-def moeda(x: float, m: dict) -> str:
-    casas = m["casas"]
-    s = f"{abs(x):,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
-    return f"{'−' if x < 0 else ''}{m['simbolo']} {s}"
+def moeda_compacto(x: float, m: dict, lang: str = i18n.PADRAO) -> str:
+    if abs(x) < 1e3:
+        return moeda(x, m, lang)
+    return f"{'−' if x < 0 else ''}{m['simbolo']} {i18n.compacto(abs(x), lang)}"
 
 
-def moeda_compacto(x: float, m: dict) -> str:
-    for lim, suf in ((1e12, "tri"), (1e9, "bi"), (1e6, "mi"), (1e3, "mil")):
-        if abs(x) >= lim:
-            return f"{m['simbolo']} {_dec(x / lim)} {suf}"
-    return moeda(x, m)
-
-
-def formatar(fmt: str, x: float | None, m: dict) -> str:
-    """Valor de KPI no formato do scorecard."""
+def formatar(fmt: str, x: float | None, m: dict, lang: str = i18n.PADRAO) -> str:
+    """Valor de KPI no formato do scorecard, no idioma."""
     if x is None:
-        return "sem dados"
+        return i18n.t("ui.sem_dados", lang)
     return {
-        "moeda": lambda: moeda(x, m),
-        "moeda_compacto": lambda: moeda_compacto(x, m),
-        "int": lambda: _int(x),
-        "pct": lambda: _pct(x),
-        "nota": lambda: _dec(x, 2),
-        "dias": lambda: f"{_dec(x)} dias",
-        "horas": lambda: f"{_dec(x)} h",
-        "pp": lambda: _pp(x),
+        "moeda": lambda: moeda(x, m, lang),
+        "moeda_compacto": lambda: moeda_compacto(x, m, lang),
+        "int": lambda: _int(x, lang),
+        "pct": lambda: _pct(x, 1, lang),
+        "nota": lambda: _dec(x, 2, lang),
+        "dias": lambda: f"{_dec(x, 1, lang)} {i18n.t('ui.dias', lang)}",
+        "horas": lambda: f"{_dec(x, 1, lang)} h",
+        "pp": lambda: _pp(x, lang),
     }[fmt]()
 
 
-def formatar_delta(k: dict) -> str:
+def formatar_delta(k: dict, lang: str = i18n.PADRAO) -> str:
     """Variação vs ano anterior no tipo do KPI."""
     d = k["delta"]
     if d is None:
-        return "sem base comparável"
-    if k["delta_tipo"] == "rel":
-        return f"{round(d * 100, 1) + 0.0:+.1f}%".replace(".", ",").replace("-", "−")
+        return i18n.t("ui.sem_base", lang)
     if k["delta_tipo"] == "pp":
-        return _pp(d)
-    unidade = {"dias": " dias", "horas": " h"}.get(k["fmt"], "")
-    casas = {"nota": 2, "int": 0}.get(k["fmt"], 1)
-    return f"{round(d, casas) + 0.0:+.{casas}f}".replace(".", ",").replace("-", "−") + unidade
+        return _pp(d, lang)
+    casas = 1 if k["delta_tipo"] == "rel" else {"nota": 2, "int": 0}.get(k["fmt"], 1)
+    v = round(d * 100 if k["delta_tipo"] == "rel" else d, casas) + 0.0
+    corpo = ("−" if v < 0 else "+") + i18n.num(abs(v), casas, lang)
+    if k["delta_tipo"] == "rel":
+        return corpo + "%"
+    unidade = {"dias": f" {i18n.t('ui.dias', lang)}", "horas": " h"}.get(k["fmt"], "")
+    return corpo + unidade
