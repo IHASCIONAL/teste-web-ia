@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Painel Executivo de Logística</title>
+  <title>Scorecard de Logística</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect x=%272%27 y=%278%27 width=%273%27 height=%276%27 rx=%271%27 fill=%27%232a78d6%27/%3E%3Crect x=%276.5%27 y=%275%27 width=%273%27 height=%279%27 rx=%271%27 fill=%27%232a78d6%27/%3E%3Crect x=%2711%27 y=%272%27 width=%273%27 height=%2712%27 rx=%271%27 fill=%27%232a78d6%27/%3E%3C/svg%3E">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
   <script>
@@ -15,8 +15,8 @@
 <div class="viz-root">
   <header class="topo">
     <div>
-      <p class="eyebrow">Logística · Visão executiva</p>
-      <h1>Painel Executivo de Logística</h1>
+      <p class="eyebrow">Logística · 20 KPIs · 5 países</p>
+      <h1>Scorecard de Logística</h1>
     </div>
     <div class="topo-meta">
       <span id="meta-dados" class="muted"></span>
@@ -27,120 +27,32 @@
     </div>
   </header>
 
-  <!-- Filtros: uma linha, acima de tudo o que escopam -->
-  <nav class="filtros" aria-label="Filtros do painel">
-    <div class="seg-control" role="radiogroup" aria-label="Período" id="f-periodo"></div>
-    <label class="campo">
-      <span>Região</span>
-      <select id="f-regiao"><option value="todas">Todas</option></select>
-    </label>
-    <label class="campo">
-      <span>Segmento</span>
-      <select id="f-segmento"><option value="todos">Todos</option></select>
-    </label>
-    <p class="filtro-contexto" id="contexto-periodo" aria-live="polite"></p>
-  </nav>
+  <!-- Países (abas) e recorte: uma faixa, acima de tudo o que escopam -->
+  <div class="barra">
+    <div class="abas" role="tablist" aria-label="País" id="abas"></div>
+    <nav class="filtros" aria-label="Recorte do scorecard">
+      <label class="campo">
+        <span>Mês</span>
+        <select id="f-mes"></select>
+      </label>
+      <div class="seg-control" role="radiogroup" aria-label="Visão" id="f-visao"></div>
+      <p class="filtro-contexto" id="contexto" aria-live="polite"></p>
+      <button id="btn-tabela" class="btn-tabela" type="button" aria-pressed="false">Ver como tabela</button>
+    </nav>
+  </div>
 
-  <main id="conteudo" aria-busy="true">
+  <main id="conteudo" role="tabpanel" aria-busy="true">
     <div id="erro" class="erro" hidden></div>
 
-    <!-- KPIs -->
-    <section class="grid" aria-label="Indicadores principais">
-      <article class="card hero span-4" id="hero"></article>
-      <div class="kpis span-8" id="kpis"></div>
-    </section>
-
-    <!-- Insights -->
-    <section aria-labelledby="t-insights">
-      <div class="secao-titulo">
-        <h2 id="t-insights">O que os dados dizem</h2>
-        <p class="muted">Leituras geradas automaticamente a partir do recorte selecionado, por ordem de severidade.</p>
-      </div>
-      <div class="insights" id="insights"></div>
-    </section>
-
-    <!-- Tendência -->
-    <section class="grid" aria-label="Tendência">
-      <figure class="card chart-card span-6" data-chart="receita">
-        <figcaption>
-          <div><h3>Receita mensal</h3><p class="sub" data-sub></p></div>
-          <button class="btn-tabela" type="button" aria-pressed="false">Tabela</button>
-        </figcaption>
-        <div class="chart" data-plot></div><div class="tabela-view" data-table hidden></div>
-      </figure>
-      <figure class="card chart-card span-6" data-chart="otd">
-        <figcaption>
-          <div><h3>Entregas no prazo por mês</h3><p class="sub" data-sub></p></div>
-          <button class="btn-tabela" type="button" aria-pressed="false">Tabela</button>
-        </figcaption>
-        <div class="chart" data-plot></div><div class="tabela-view" data-table hidden></div>
-      </figure>
-    </section>
-
-    <!-- Parceiros e causas -->
-    <section class="grid" aria-label="Transportadoras e causas de atraso">
-      <figure class="card chart-card span-7" data-chart="sla">
-        <figcaption>
-          <div><h3>SLA contratado × entregue, por transportadora</h3><p class="sub" data-sub></p></div>
-          <button class="btn-tabela" type="button" aria-pressed="false">Tabela</button>
-        </figcaption>
-        <div class="legenda" data-legend></div>
-        <div class="chart" data-plot></div><div class="tabela-view" data-table hidden></div>
-      </figure>
-      <figure class="card chart-card span-5" data-chart="motivos">
-        <figcaption>
-          <div><h3>Motivos de atraso</h3><p class="sub" data-sub></p></div>
-          <button class="btn-tabela" type="button" aria-pressed="false">Tabela</button>
-        </figcaption>
-        <div class="chart" data-plot></div><div class="tabela-view" data-table hidden></div>
-      </figure>
-    </section>
-
-    <!-- Serviço e cliente -->
-    <section class="grid" aria-label="Nível de serviço e cliente">
-      <figure class="card chart-card span-4" data-chart="regioes">
-        <figcaption>
-          <div><h3>Entregas no prazo por região</h3><p class="sub" data-sub></p></div>
-          <button class="btn-tabela" type="button" aria-pressed="false">Tabela</button>
-        </figcaption>
-        <div class="chart" data-plot></div><div class="tabela-view" data-table hidden></div>
-      </figure>
-      <figure class="card chart-card span-4" data-chart="nota">
-        <figcaption>
-          <div><h3>Nota do cliente por dias de atraso</h3><p class="sub" data-sub></p></div>
-          <button class="btn-tabela" type="button" aria-pressed="false">Tabela</button>
-        </figcaption>
-        <div class="chart" data-plot></div><div class="tabela-view" data-table hidden></div>
-      </figure>
-      <figure class="card chart-card span-4" data-chart="segmentos">
-        <figcaption>
-          <div><h3>Receita por segmento</h3><p class="sub" data-sub></p></div>
-          <button class="btn-tabela" type="button" aria-pressed="false">Tabela</button>
-        </figcaption>
-        <div class="chart" data-plot></div><div class="tabela-view" data-table hidden></div>
-      </figure>
-    </section>
-
-    <!-- Operação -->
-    <section class="grid" aria-label="Operação">
-      <figure class="card chart-card span-4" data-chart="cds">
-        <figcaption>
-          <div><h3>Tempo de expedição por CD</h3><p class="sub" data-sub></p></div>
-          <button class="btn-tabela" type="button" aria-pressed="false">Tabela</button>
-        </figcaption>
-        <div class="chart" data-plot></div><div class="tabela-view" data-table hidden></div>
-      </figure>
-      <figure class="card span-8 scorecard">
-        <figcaption>
-          <div><h3>Scorecard de transportadoras</h3><p class="sub">Clique no cabeçalho para ordenar. Gap = OTD entregue − SLA contratado.</p></div>
-        </figcaption>
-        <div class="tabela-scroll" id="scorecard"></div>
-      </figure>
-    </section>
+    <section class="resumo" aria-label="Resumo das metas" id="resumo"></section>
+    <div id="grupos"></div>
+    <div id="tabela" class="card tabela-scroll" hidden></div>
 
     <footer class="rodape muted">
-      Fonte: Supabase · tabelas pedidos, entregas, clientes, transportadoras e centros_distribuicao.
-      OTD considera entregas finalizadas (entregues + devolvidas). Meses incompletos ficam fora das comparações.
+      Fonte: Supabase · pedidos, entregas, clientes, transportadoras e centros_distribuicao.
+      Valores monetários na moeda local de cada país: não compare valores em moeda entre as abas.
+      Status: <strong>na meta</strong> atinge a meta; <strong>atenção</strong> fica dentro da tolerância do KPI;
+      <strong>fora da meta</strong> passa dela. Variações contra o mesmo período do ano anterior. Meses incompletos ficam fora.
     </footer>
   </main>
 </div>
@@ -156,7 +68,7 @@
   <header class="agente-topo">
     <div>
       <h2>Analista de IA</h2>
-      <p class="muted">Claude · consulta a base de pedidos e entregas</p>
+      <p class="muted">Claude · consulta a base dos 5 países</p>
     </div>
     <div class="agente-acoes">
       <button id="agente-nova" class="btn-ghost" type="button">Nova conversa</button>

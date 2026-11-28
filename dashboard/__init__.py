@@ -1,8 +1,9 @@
-"""Painel executivo de logística (Flask)."""
+"""Scorecard de logística: 20 KPIs × 5 países (Flask)."""
 
 from __future__ import annotations
 
 import hmac
+import logging
 import os
 
 from dotenv import load_dotenv
@@ -18,6 +19,10 @@ CACHE_PAINEL = "public, max-age=60, s-maxage=300, stale-while-revalidate=3600"
 def create_app() -> Flask:
     load_dotenv()
     load_dotenv(".env.local")     # BLOB_READ_WRITE_TOKEN de `vercel env pull` (dev)
+    # INFO do pacote no terminal (e nos logs da Vercel): perguntas, iterações e ferramentas do agente
+    if not logging.getLogger().handlers:
+        logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s · %(message)s", datefmt="%H:%M:%S")
+    logging.getLogger("dashboard").setLevel(logging.INFO)
     app = Flask(__name__)
     app.json.ensure_ascii = False
     app.json.sort_keys = False
@@ -29,13 +34,12 @@ def create_app() -> Flask:
 
     @app.get("/api/painel")
     def api_painel():
-        periodo = request.args.get("periodo", "12m")
-        regiao = request.args.get("regiao", "todas")
-        segmento = request.args.get("segmento", "todos")
         try:
-            versao, corpo = snapshot.LEITOR.painel_json(periodo, regiao, segmento)
+            recorte = snapshot.LEITOR.recorte(request.args.get("pais"), request.args.get("mes"),
+                                              request.args.get("visao"))
+            versao, corpo = snapshot.LEITOR.painel_json(*recorte)
         except KeyError:
-            return jsonify({"erro": "Recorte inválido (período, região ou segmento)."}), 400
+            return jsonify({"erro": "Recorte inválido (país, mês ou visão)."}), 400
         except Exception as exc:  # noqa: BLE001 — devolve erro legível ao front
             app.logger.exception("Falha ao ler o painel do snapshot")
             return jsonify({"erro": str(exc)}), 503

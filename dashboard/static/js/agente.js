@@ -22,6 +22,27 @@
   try { SUGESTOES = JSON.parse($("#sugestoes")?.textContent || "[]"); } catch { /* sem sugestões */ }
   SUGESTOES.push({ texto: "Compare a Black Friday de 2025 com a de 2024." });
 
+  // gráfico gerado por uma ferramenta (ex.: bridge): HTML/SVG do servidor, sanitizado de novo aqui
+  function visual(d) {
+    const card = h("div", "visual");
+    const area = h("div", "visual-area");
+    if (window.DOMPurify) {
+      area.innerHTML = DOMPurify.sanitize(d.html, { USE_PROFILES: { html: true, svg: true } });
+    } else {
+      area.appendChild(h("p", "muted", "Não foi possível exibir o gráfico aqui. Use \"Abrir em nova aba\"."));
+    }
+    const acoes = h("div", "visual-acoes");
+    const url = URL.createObjectURL(new Blob([d.documento], { type: "text/html" }));
+    const abrir = h("a", "btn-ghost", "Abrir em nova aba");
+    abrir.href = url; abrir.target = "_blank"; abrir.rel = "noopener";
+    const baixar = h("a", "btn-ghost", "Baixar HTML");
+    baixar.href = url;
+    baixar.download = `${(d.titulo || "grafico").normalize("NFD").replace(/[^\w]+/g, "-").replace(/^-|-$/g, "").toLowerCase()}.html`;
+    acoes.append(abrir, baixar);
+    card.append(area, acoes);
+    return card;
+  }
+
   // markdown seguro: marked + DOMPurify; sem as libs, cai para texto puro
   function renderMarkdown(el, md) {
     if (window.marked && window.DOMPurify) {
@@ -43,7 +64,7 @@
     const w = h("div", "agente-vazio");
     w.append(
       h("p", "agente-vazio-titulo", "Pergunte qualquer coisa sobre a operação"),
-      h("p", "muted", "O agente consulta a base de pedidos, entregas, clientes, CDs e transportadoras e responde com números. Ele considera os filtros que estão na tela."),
+      h("p", "muted", "O agente consulta a base dos 5 países (pedidos, entregas, clientes, CDs e transportadoras) e responde com números. Ele considera o país, o mês e a visão que estão na tela."),
     );
     const chips = h("div", "agente-sugestoes");
     SUGESTOES.forEach((s) => {
@@ -155,16 +176,33 @@
     else lista.appendChild(h("div", "msg msg-usuario", texto));
     const resp = h("div", "msg msg-agente");
     const atividade = h("div", "atividade");
+    const visuais = h("div", "visuais");
     const corpo = h("div", "md");
     const status = h("div", "status-agente");
     status.append(h("span", "pulso"), h("span", null, "Analisando…"));
-    resp.append(atividade, corpo, status);
+    resp.append(atividade, visuais, corpo, status);
     lista.appendChild(resp);
     rolar();
 
     let md = "", agendado = false, interacaoId = null;
     const pintar = () => { agendado = false; renderMarkdown(corpo, md); rolar(); };
     const ferramentas = {};
+    // um passo por chamada de ferramenta (criado no início da chamada, completado depois)
+    const passo = (d, rotulo) => {
+      let item = ferramentas[d.id];
+      if (!item) {
+        item = h("details", "passo");
+        const sum = h("summary");
+        sum.append(h("span", "passo-icone", "…"), h("span", "passo-rotulo", ""), h("span", "passo-res", ""));
+        item.appendChild(sum);
+        atividade.appendChild(item);
+        ferramentas[d.id] = item;
+      }
+      item.querySelector(".passo-rotulo").textContent = rotulo;
+      item.querySelector(".passo-rotulo").title = `Ferramenta: ${d.nome}`;
+      rolar();
+      return item;
+    };
 
     try {
       const filtros = window.painelFiltros ? window.painelFiltros() : {};
@@ -205,18 +243,19 @@
             md += d.delta;
             status.hidden = true;
             if (!agendado) { agendado = true; requestAnimationFrame(pintar); }
+          } else if (evento === "ferramenta_inicio") {
+            // o modelo começou a escrever a chamada: o passo aparece já, ainda sem argumentos
+            status.hidden = false;
+            status.lastChild.textContent = "Preparando consulta…";
+            passo(d, d.nome === "executar_sql" ? "Escrevendo consulta SQL…" : "Escolhendo o scorecard…");
           } else if (evento === "ferramenta") {
             status.hidden = false;
             status.lastChild.textContent = "Consultando os dados…";
-            const item = h("details", "passo");
-            const sum = h("summary");
-            const rot = d.nome === "executar_sql" ? (d.objetivo || "Consulta SQL") : "Lendo os números do painel";
-            sum.append(h("span", "passo-icone", "◷"), h("span", "passo-rotulo", rot), h("span", "passo-res", ""));
-            item.appendChild(sum);
+            const rot = d.objetivo || (d.nome === "executar_sql" ? "Consulta SQL" : "Lendo o scorecard");
+            const item = passo(d, rot);
+            item.querySelector(".passo-icone").textContent = "◷";
             if (d.sql) { const pre = h("pre"); pre.textContent = d.sql; item.appendChild(pre); }
-            else if (d.args) item.appendChild(h("p", "muted", `Recorte: ${d.args.periodo} · ${d.args.regiao} · ${d.args.segmento}`));
-            atividade.appendChild(item);
-            ferramentas[d.id] = item;
+            else if (d.args) item.appendChild(h("p", "muted", `resumo_painel · ${d.args.pais} · ${d.args.mes || "mês mais recente"} · ${d.args.visao}`));
             rolar();
           } else if (evento === "resultado") {
             const item = ferramentas[d.id];
@@ -224,9 +263,13 @@
               item.querySelector(".passo-icone").textContent = d.erro ? "!" : "✓";
               item.classList.add(d.erro ? "falhou" : "ok");
               item.querySelector(".passo-res").textContent =
-                d.erro ? "erro, ajustando" : d.linhas != null ? `${d.linhas} ${d.linhas === 1 ? "linha" : "linhas"}` : d.recorte || "";
+                d.erro ? "erro, corrigindo" : d.linhas != null ? `${d.linhas} ${d.linhas === 1 ? "linha" : "linhas"}` : d.recorte || "";
             }
+            if (d.erro) { const p = h("p", "muted"); p.textContent = `Erro devolvido ao modelo: ${d.erro}`; item?.appendChild(p); }
             status.lastChild.textContent = "Analisando…";
+          } else if (evento === "visual") {
+            visuais.appendChild(visual(d));
+            rolar();
           } else if (evento === "erro") {
             throw new Error(d.mensagem);
           }
@@ -240,6 +283,7 @@
     } finally {
       status.remove();
       if (!atividade.children.length) atividade.remove();
+      if (!visuais.children.length) visuais.remove();
       ocupado = false;
       form.classList.remove("ocupado");
       rolar();

@@ -1,7 +1,7 @@
 # Plano de execução — Painel Executivo de Logística
 
 > Documento vivo. Marque `[x]` ao concluir cada item e registre decisões na seção **Diário de decisões**.
-> Última revisão: 02/11/2026.
+> Última revisão: 28/11/2026.
 
 ## Objetivo
 
@@ -13,7 +13,7 @@ simultâneos, sem consultas desnecessárias ao banco nem chamadas desnecessária
 
 ## Guia para o próximo agente (leia primeiro)
 
-**Próximo passo:** conferir a 1ª execução do Cron em produção (03/11/2026 09:00 UTC) nos logs da Vercel; depois, F7.
+**Próximo passo:** F8 (scorecard 5 países) está pronta no código e testada localmente com dados em memória. Falta, com aprovação do usuário e **no mesmo momento**: recarregar o banco (`--recriar`), publicar o snapshot e fazer o deploy (ver F8 → Pendente). Chave da API já trocada no `.env`; falta trocá-la na Vercel.
 **Produção:** https://teste-web-ia.vercel.app (commit `3defb66`, branch `feat/agente-ia`, ainda não enviada ao GitHub nem integrada à `main`).
 O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Projeto Vercel já vinculado (`.vercel/`). Não pule fases sem combinar com o usuário. Ele conversa em português; responda em português.
 
@@ -22,22 +22,25 @@ O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Proj
 |---|---|
 | `app.py` | Entrada local: `uv run app.py` → http://localhost:5000 (escuta em `0.0.0.0` por causa do WSL2 → Windows) |
 | `dashboard/__init__.py` | Rotas: `/` (página), `GET /api/painel` (lê do snapshot, `ETag` + `Cache-Control`), `POST /api/agente` (SSE), `GET /api/cron/snapshot` (protegido por `CRON_SECRET`), `/healthz` (mostra a versão) |
-| `dashboard/data.py` | Só calcula: KPIs, séries, rankings e insights de um recorte a partir da tabela-fato. `_janela()` define os períodos (só meses fechados) e a comparação é ano contra ano |
+| `dashboard/data.py` | Só calcula: os 20 KPIs (`KPIS`, 5 grupos), países/moedas (`PAISES`), `metricas()` e `scorecards()` (todos os recortes país × mês × visão, com meta, status, ano anterior e sparkline). Só meses fechados; comparação ano contra ano. Formatação pt-BR com moeda local (`formatar`, `formatar_delta`) |
+| `dashboard/metas.py` | Metas por país e KPI: `("valor", x)` ou `("crescimento", g)` sobre o ano anterior. Mudou meta → gere snapshot novo |
 | `dashboard/snapshot.py` | Layout do snapshot, armazenamento (`ArmazemLocal` em `.snapshot/` ou `ArmazemBlob` privado) e `LEITOR`, que o app usa: ponteiro relido a cada 5 min, pacote em memória por versão, download único (coalescido) |
 | `dashboard/gerador.py` | Gera e publica uma versão: uma transação no banco → `painel.json.gz` (180 recortes) + `base.duckdb` → ponteiro por último. `se_mudou=True` compara a assinatura do banco e não publica se nada mudou |
 | `jobs/gerar_snapshot.py` | CLI do gerador: `uv run jobs/gerar_snapshot.py [--se-mudou] [--armazem local\|blob]` |
-| `dashboard/catalogo.py` | 15 perguntas do catálogo (id, texto, variações, `destaque`), a função de **ficha** de cada uma (números já formatados em pt-BR; `sem_dados` quando o recorte não responde) e `reconhecer()` (nível 2) |
+| `dashboard/catalogo.py` | 12 perguntas do catálogo (F8; recebem `Contexto` com as linhas do recorte e os scorecards dos outros países) (id, texto, variações, `destaque`), a função de **ficha** de cada uma (números já formatados em pt-BR; `sem_dados` quando o recorte não responde) e `reconhecer()` (nível 2) |
 | `dashboard/respostas.py` | Resposta pronta: memória → Blob (`versoes/<v>/respostas/...`) → Claude a partir da ficha; `numeros_invalidos()` recusa número fora da ficha (1 nova tentativa, depois agente); `pre_gerar()` do recorte padrão |
 | `dashboard/conversas.py` | Conversas no Supabase (`agente_conversas`): `abrir()` (1 leitura) e `salvar()` (acrescenta as mensagens novas, mesma regra de serialização do SDK) |
 | `dashboard/registro.py` | Grava `agente_interacoes` (toda pergunta) e `agente_avaliacoes` (nota 0–10, só a sessão que perguntou; limite de 100/h por sessão) |
 | `supabase/migrations/` | SQL das migrations aplicadas (fonte da verdade do esquema novo) |
 | `docs/consultas_qualidade.sql` | Consultas de revisão: resumo mensal, distribuição das notas, fila de nota ≤ 6, candidatas ao catálogo |
-| `dashboard/agente.py` | Agente Claude (antes dele, `conversar()` tenta o catálogo e emite o evento SSE `pronta`): prompt de sistema com as definições de KPI, ferramentas `executar_sql` (DuckDB sobre `base.duckdb` do snapshot) e `resumo_painel` (payload do snapshot), laço de ferramentas com streaming, conversas em memória |
+| `dashboard/bridge.py` | Bridge (cascata horizontal) da variação de um KPI vs ano ou mês anterior: `calcular()` decompõe por dimensão (impacto do grupo = N1_g/D1 − N0_g/D0; soma exata) ou volume × ticket (receita); `html()` gera SVG + tabela com tokens `--bridge-pos/neg/total` (azul↔vermelho validados); `documento()` gera a página independente |
+| `dashboard/agente.py` | Agente Claude: antes dele, `conversar()` tenta o catálogo (evento SSE `pronta`); prompt de sistema com as definições dos 20 KPIs, laço de ferramentas com streaming. Loga no terminal cada pergunta, iteração e chamada de ferramenta (logger `dashboard`, nível INFO) e emite `ferramenta_inicio` assim que o modelo começa uma chamada |
+| `dashboard/ferramentas.py` | Ferramentas do agente no padrão função + `Tool(name, description, parameters, func)` + registro `ALL_TOOLS`: `executar_sql` (DuckDB do snapshot, só leitura), `resumo_painel` (scorecard) e `gerar_bridge` (decomposição + gráfico). Uma ferramenta pode devolver `_visual` (HTML): `executar()` tira do que vai ao modelo e o agente envia ao chat no evento SSE `visual`. Funções validam e levantam `ValueError` com mensagem clara, que volta ao modelo como `is_error`; `executar()` confere o input contra o esquema (eager streaming não valida no servidor) |
 | `dashboard/static/js/charts.js` | Biblioteca de gráficos em SVG puro (specs da skill dataviz) |
 | `dashboard/static/js/dashboard.js` | Filtros, KPIs, insights, gráficos; expõe `window.painelFiltros()` para o agente |
 | `dashboard/static/js/agente.js` | Chat lateral: leitura do SSE, markdown (marked + DOMPurify via cdnjs), passos de consulta |
 | `dashboard/static/css/dashboard.css` | Tokens claro/escuro da paleta validada + layout + chat |
-| `gerar_dados_logistica.py` | Gera e carrega a base sintética (`--recriar` apaga e recarrega as 5 tabelas) e publica um snapshot no fim (`--sem-snapshot` desliga) |
+| `gerar_dados_logistica.py` | Gera e carrega a base sintética dos 5 países (`PAISES`: CDs, cidades, transportadoras, moeda e perfil de cada país; `--recriar` apaga e recarrega as 5 tabelas) e publica um snapshot no fim (`--sem-snapshot` desliga) |
 | `vercel.json` | Cron diário 09:00 UTC → `/api/cron/snapshot` |
 
 ### Ambiente e segredos
@@ -73,7 +76,9 @@ O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Proj
   Blocos de pensamento precisam voltar intactos no histórico (o histórico só recebe acréscimos, nunca edições).
   `fallbacks="default"` + beta `server-side-fallback-2026-07-01` já foi testado e funciona com o SDK 2.3.0.
 - **Ferramentas com `eager_input_streaming`** não são validadas pelo servidor; `_validar()` em `agente.py` faz isso.
-- Dados vão de dez/2024 a 01/11/2026; novembro/2026 está incompleto e fica fora das comparações.
+- Dados vão de dez/2024 a 01/11/2026; novembro/2026 está incompleto e fica fora das comparações. (Após a F8 ir ao banco: 24 meses até a véspera da carga.)
+- **Banco e produção andam juntos.** O Cron de produção regenera o snapshot quando o banco muda, com o código que está no ar. Mudou o formato dos dados? Recarregue o banco, publique o snapshot e faça o deploy no mesmo momento (ou antes da próxima execução do Cron, 09:00 UTC).
+- Testar sem banco: `gerador.publicar(armazem, tabelas, fato, assinatura)` aceita tabelas já lidas; dá para gerar a base em memória (`gerar_dados_logistica.gerar`) e rodar o `FACT_SQL` num DuckDB com schema `public`.
 - **Painel e agente não leem mais o banco.** Depois de mudar dados ou o cálculo em `data.py`, rode
   `uv run jobs/gerar_snapshot.py` (sem `--se-mudou` quando só o cálculo mudou, porque a assinatura do banco é a mesma).
 - **Mudou uma ficha ou pergunta em `catalogo.py`?** Gere uma versão nova (`uv run jobs/gerar_snapshot.py`): fichas e
@@ -328,6 +333,71 @@ Tabela `agente_avaliacoes` (1 por interação; o usuário pode alterar a própri
 - [ ] Limite de perguntas por sessão e fila com concorrência máxima para o agente.
 - [ ] Painel de custo: tokens por pergunta, % de respostas do catálogo, tempo de resposta.
 - [ ] Revisar o catálogo mensalmente com base no histórico da F4.
+
+---
+
+## F8 — Scorecard de 20 KPIs × 5 países
+
+Decisões do usuário (28/11/2026): domínio de logística mantido; 20 KPIs em 5 grupos propostos pelo agente e
+aprovados; países Brasil (1ª aba) + Argentina, Chile, Colômbia, México, cada um na moeda local; cartão completo
+(valor, meta, status, vs. ano anterior, sparkline 12 m); gráficos, insights e filtros região/segmento saem; o
+agente continua e o catálogo foi reescrito.
+
+### KPIs (↑ maior é melhor, ↓ menor é melhor)
+| Grupo | KPI | Cálculo |
+|---|---|---|
+| Comercial | Receita ↑ | Σ valor dos pedidos não cancelados (moeda local) |
+| | Pedidos ↑ | nº de pedidos não cancelados |
+| | Ticket médio ↑ | receita ÷ pedidos |
+| | Cancelamento ↓ | cancelados ÷ total de pedidos |
+| Nível de serviço | OTD ↑ | entregas no prazo ÷ finalizadas |
+| | OTIF ↑ | no prazo **e** sem avaria ÷ finalizadas |
+| | Atraso médio ↓ | média de `dias_atraso` das atrasadas |
+| | Entrega na 1ª tentativa ↑ | `tentativas_entrega = 1` ÷ finalizadas |
+| Custo logístico | Frete sobre receita ↓ | frete ÷ receita |
+| | Custo por entrega ↓ | frete ÷ entregas despachadas |
+| | Custo por kg ↓ | frete ÷ peso despachado |
+| | Custo logístico por pedido ↓ | (frete + custo fixo mensal dos CDs × meses) ÷ pedidos |
+| Cliente e qualidade | Nota média ↑ | média de `nota_cliente` (1–5) |
+| | Clientes satisfeitos ↑ | notas 4–5 ÷ notas respondidas |
+| | Avaria ↓ | entregas com avaria ÷ despachadas |
+| | Devolução ↓ | `status_entrega = Devolvido` ÷ finalizadas |
+| Operação | Tempo de expedição ↓ | média de horas entre pedido e despacho |
+| | Despacho em até 24 h ↑ | despachos ≤ 24 h ÷ despachados |
+| | Aderência ao SLA contratado ↑ | OTD − SLA contratado médio ponderado (p.p.) |
+| | Transportadoras abaixo do SLA ↓ | nº com 20+ finalizadas e OTD < SLA contratado |
+
+### Feito (28/11/2026)
+- [x] Gerador com 5 países (80 mil pedidos, 3.200 clientes, 21 CDs, 33 transportadoras), coluna `pais` em
+      `centros_distribuicao`, `transportadoras` e `clientes`. Perfis diferentes: Chile é referência (OTD ~93%),
+      México piora com o tempo, Colômbia sofre com endereço/ausente (1ª tentativa ~89%), Argentina cancela mais e
+      expede devagar. SLAs contratados ajustados para que só parte das transportadoras fique abaixo.
+      Custo fixo dos CDs reduzido para a escala da base (senão o custo por pedido ficava irreal).
+- [x] `data.py` reescrito (20 KPIs, recorte país × mês × visão `mes|ytd`, 230 recortes); `metas.py` calibrado
+      perto da mediana dos últimos 12 meses (mistura de verde/amarelo/vermelho em cada país).
+- [x] Snapshot: chave `pais|mes|visao`; manifesto com `padrao`, `meses` e `paises` (no lugar de `intervalos`);
+      `gerador.publicar()` separado da leitura do banco. Cálculo: ~15–20 s (antes 44–85 s); pacote 145 KB.
+- [x] Catálogo com 12 perguntas (fora da meta, metas, comparar países, ranking de serviço, vs ano anterior,
+      o que piorou, OTD, transportadoras × SLA, custo, cliente, expedição, receita). Pré-geração: só o recorte
+      padrão (Brasil, último mês) = 12 chamadas por versão.
+- [x] Agente: prompt com os 5 países, moedas e as 20 definições; `resumo_painel(pais, mes, visao)`.
+- [x] API `/api/painel?pais=&mes=&visao=` (sem parâmetros = recorte padrão da versão).
+- [x] Front: abas de país (teclado: setas/Home/End; contador de KPIs fora da meta), seletor de mês, visão
+      Mês/Acumulado no ano, resumo com barra de status, 5 grupos × 4 cartões, sparkline com hover e meta
+      tracejada, visão em tabela. Testado em claro/escuro, 1280 e 390 px, sem rolagem horizontal nem erros.
+- [x] Testes locais com base gerada em memória (snapshot local, sem tocar o banco nem o Blob): API, tabs,
+      tabela, ferramentas do agente, resposta pronta por regra (`sem_dados`) com gravação no Supabase.
+
+### Pendente (precisa do usuário)
+- [x] `ANTHROPIC_API_KEY` do `.env` trocada em 28/11 (a antiga foi recusada pela API) pela do projeto `claude_academy`.
+      Testado local: resposta pronta gerada pela IA e validada (México, "fora da meta", 8 s) e agente com
+      `resumo_painel` de 2 países + SQL (28 s).
+- [ ] Trocar a chave também na Vercel (Production e Preview): script sem segredo que lê o `.env`
+      (`vercel env remove` + `vercel env add ... --sensitive`), rodado pelo usuário com `!`. Vale a partir do próximo deploy.
+- [ ] **Virada, tudo junto:** `uv run gerar_dados_logistica.py --recriar --sem-snapshot` → deploy (preview, testar,
+      produção) → `uv run jobs/gerar_snapshot.py` (Blob). Se o banco mudar antes do deploy, o Cron das 09:00 UTC
+      publica um snapshot no formato antigo e o código novo não o lê (e vice-versa).
+- [ ] Commit da F8 (código pronto na working tree da branch `feat/agente-ia`).
 
 ---
 

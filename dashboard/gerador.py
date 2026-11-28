@@ -107,18 +107,28 @@ def gerar(armazem: snapshot.Armazem | None = None, *, se_mudou: bool = False, te
         tabelas = _ler_tabelas(conn)
         fato = data.carregar_fato(conn)
     t_banco = time.monotonic() - t0
+    return publicar(armazem, tabelas, fato, assinatura, anterior=anterior, textos=textos, t0=t0, t_banco=t_banco)
 
+
+def publicar(armazem: snapshot.Armazem, tabelas: dict[str, pd.DataFrame], fato: pd.DataFrame, assinatura: dict,
+             *, anterior: dict | None = None, textos: bool = True, t0: float | None = None,
+             t_banco: float = 0.0) -> dict:
+    """Calcula e grava uma versão a partir das tabelas já lidas (o banco não é tocado aqui)."""
+    t0 = time.monotonic() if t0 is None else t0
     gerado_em = pd.Timestamp.now(tz="UTC").floor("s")
     versao = gerado_em.strftime("%Y%m%dT%H%M%SZ")
     base = data.preparar(fato)
 
+    calculados, info = data.scorecards(base, data.custos_fixos(tabelas["centros_distribuicao"]), gerado_em)
     recortes, fichas = {}, {}
-    for periodo, regiao, segmento in data.recortes(base):
-        p = data.painel(base, gerado_em, periodo, regiao, segmento)
+    for (pais, mes, visao), p in calculados.items():
         p["versao_dados"] = versao
-        chave = snapshot.chave_recorte(periodo, regiao, segmento)
-        recortes[chave] = p
-        fichas[chave] = catalogo.fichas(p, data.fatia(base, periodo, regiao, segmento))
+        recortes[snapshot.chave_recorte(pais, mes, visao)] = p
+    for (pais, mes, visao), p in calculados.items():
+        ctx = catalogo.Contexto(cur=data.fatia(base, pais, mes, visao),
+                                paises={q: calculados[(q, mes, visao)] for q in info["paises"]
+                                        if (q, mes, visao) in calculados})
+        fichas[snapshot.chave_recorte(pais, mes, visao)] = catalogo.fichas(p, ctx)
     t_calculo = time.monotonic() - t0 - t_banco
 
     def comprimir(conteudo: dict) -> bytes:
@@ -137,7 +147,9 @@ def gerar(armazem: snapshot.Armazem | None = None, *, se_mudou: bool = False, te
         "gerado_em": gerado_em.isoformat(),
         "dados_ate": base["data_pedido"].max().date().isoformat(),
         "assinatura": assinatura,
-        "intervalos": {p: data.intervalo_periodo(base, p) for p in data.PERIODOS},
+        "padrao": info["padrao"],             # recorte que a página abre sem parâmetros
+        "meses": info["meses"],
+        "paises": info["paises"],
         "recortes": len(recortes),
         "arquivos": {snapshot.ARQ_PAINEL: len(pacote), snapshot.ARQ_FICHAS: len(pacote_fichas),
                      snapshot.ARQ_BASE: len(base_duckdb)},
@@ -150,7 +162,8 @@ def gerar(armazem: snapshot.Armazem | None = None, *, se_mudou: bool = False, te
     armazem.gravar(snapshot.caminho(versao, snapshot.ARQ_BASE), base_duckdb,
                    imutavel=True, tipo="application/octet-stream")
     # textos das perguntas no recorte padrão: prontos antes de a versão ficar visível
-    chave_padrao = snapshot.chave_recorte(*respostas.RECORTE_PADRAO)
+    padrao = info["padrao"]
+    chave_padrao = snapshot.chave_recorte(padrao["pais"], padrao["mes"], padrao["visao"])
     pre = (respostas.pre_gerar(armazem, versao, recortes[chave_padrao], fichas[chave_padrao])
            if textos else {"gerados": 0, "motivo": "desligado"})
     t_textos = time.monotonic() - t0 - t_banco - t_calculo

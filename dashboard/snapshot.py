@@ -2,7 +2,7 @@
 
 Layout no armazenamento (Vercel Blob privado em produção, pasta `.snapshot/` em dev):
 
-    versoes/<versao>/painel.json.gz   payload do painel para todos os recortes
+    versoes/<versao>/painel.json.gz   scorecard de todos os recortes (país × mês × visão)
     versoes/<versao>/fichas.json.gz   fichas do catálogo de perguntas, por recorte
     versoes/<versao>/respostas/...    textos prontos do catálogo (gerados sob demanda)
     versoes/<versao>/base.duckdb      cópia das 5 tabelas para o SQL do agente
@@ -43,8 +43,8 @@ def caminho(versao: str, nome: str) -> str:
     return f"versoes/{versao}/{nome}"
 
 
-def chave_recorte(periodo: str, regiao: str, segmento: str) -> str:
-    return f"{periodo}|{regiao}|{segmento}"
+def chave_recorte(pais: str, mes: str, visao: str) -> str:
+    return f"{pais}|{mes}|{visao}"
 
 
 # --------------------------------------------------------------------------- #
@@ -184,18 +184,24 @@ class Leitor:
             self._pacotes[nome] = atual
             return atual
 
-    def painel_json(self, periodo: str, regiao: str, segmento: str) -> tuple[str, bytes]:
+    def recorte(self, pais: str | None = None, mes: str | None = None, visao: str | None = None
+                ) -> tuple[str, str, str]:
+        """Completa um recorte parcial com o padrão da versão vigente (mês mais recente etc.)."""
+        padrao = self.manifesto()["padrao"]
+        return pais or padrao["pais"], mes or padrao["mes"], visao or padrao["visao"]
+
+    def painel_json(self, pais: str, mes: str, visao: str) -> tuple[str, bytes]:
         """(versão, corpo JSON). KeyError se o recorte não existe."""
         # guardado já serializado: a resposta HTTP sai sem novo json.dumps
         versao, recortes = self._pacote(ARQ_PAINEL, lambda v: json.dumps(v, ensure_ascii=False).encode())
-        return versao, recortes[chave_recorte(periodo, regiao, segmento)]
+        return versao, recortes[chave_recorte(pais, mes, visao)]
 
-    def painel(self, periodo: str, regiao: str, segmento: str) -> dict:
-        return json.loads(self.painel_json(periodo, regiao, segmento)[1])
+    def painel(self, pais: str, mes: str, visao: str) -> dict:
+        return json.loads(self.painel_json(pais, mes, visao)[1])
 
-    def ficha(self, pid: str, periodo: str, regiao: str, segmento: str) -> dict:
+    def ficha(self, pid: str, pais: str, mes: str, visao: str) -> dict:
         """Ficha de uma pergunta do catálogo. KeyError se pergunta ou recorte não existem."""
-        return self._pacote(ARQ_FICHAS)[1][chave_recorte(periodo, regiao, segmento)][pid]
+        return self._pacote(ARQ_FICHAS)[1][chave_recorte(pais, mes, visao)][pid]
 
     def arquivo_local(self, nome: str) -> tuple[str, Path]:
         """Baixa um arquivo da versão vigente para o disco temporário (uma vez por versão)."""

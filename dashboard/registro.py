@@ -31,7 +31,7 @@ def uuid_valido(v) -> str | None:
 def registrar(conn: psycopg.Connection, sessao: str, conversa_id: str | None, pergunta: str,
               filtros: dict, info: dict) -> str:
     """Grava uma interação e devolve o id (o navegador usa para avaliar)."""
-    filtros = {k: str(filtros[k]) for k in ("periodo", "regiao", "segmento") if k in filtros}
+    filtros = {k: str(filtros[k]) for k in ("pais", "mes", "visao") if k in filtros}
     linha = conn.execute(
         """
         insert into public.agente_interacoes
