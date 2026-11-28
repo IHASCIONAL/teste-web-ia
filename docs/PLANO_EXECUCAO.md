@@ -14,7 +14,7 @@ simultâneos, sem consultas desnecessárias ao banco nem chamadas desnecessária
 ## Guia para o próximo agente (leia primeiro)
 
 **Próximo passo:** F8 em produção desde 28/11/2026. Conferir a próxima execução do Cron (09:00 UTC): deve responder `publicado: false`. Depois, F7.
-**Produção:** https://teste-web-ia.vercel.app (F8, commit `bb13176`, deployment `teste-web-n61c20ptp`, snapshot `20261128T185756Z`; branch `feat/agente-ia`, ainda não enviada ao GitHub nem integrada à `main`).
+**Produção:** https://teste-web-ia.vercel.app (F9, commit `2495f27`, deployment `teste-web-c5hrvh6ip`, snapshot `20261128T192100Z`; branch `feat/agente-ia`, ainda não enviada ao GitHub nem integrada à `main`).
 O trabalho está na branch `feat/agente-ia` (ainda não enviada ao GitHub). Projeto Vercel já vinculado (`.vercel/`). Não pule fases sem combinar com o usuário. Ele conversa em português; responda em português.
 
 ### Mapa do código
@@ -403,7 +403,7 @@ agente continua e o catálogo foi reescrito.
 
 ---
 
-## F9 — Idiomas (português, inglês, espanhol) — feito localmente em 28/11/2026
+## F9 — Idiomas (português, inglês, espanhol)
 
 - [x] Seletor de idioma no topo; troca recarrega com `?lang=` e o servidor lembra num cookie. Sem escolha, segue o navegador.
 - [x] Página, chat, mensagens do servidor, bridge e catálogo traduzidos. API do painel continua neutra (ids de mês,
@@ -415,8 +415,9 @@ agente continua e o catálogo foi reescrito.
       um bridge por resposta, chamada idêntica na mesma resposta é recusada e o título diz a quebra.
 - [x] Testado local: en/es em claro/escuro, 1280 e 390 px, sem erros nem texto em português na página em inglês;
       resposta pronta em inglês validada; agente + bridge em espanhol e em inglês.
-- [ ] Deploy: exige snapshot novo (fichas por idioma). O código em produção não lê o formato novo das fichas
-      (as respostas prontas cairiam para o agente até o deploy), então publicar snapshot e fazer o deploy juntos.
+- [x] Em produção desde 28/11/2026: commit `2495f27`, preview `teste-web-exf2i8oz8` testado (pt/en/es, respostas
+      prontas, agente + bridge em inglês), snapshot `20261128T192100Z` (fichas por idioma, 1,1 MB), deployment
+      `teste-web-c5hrvh6ip`. Fichas ficam num pacote só (decisão do usuário: não separar por idioma).
 
 ## Pendências que dependem do usuário
 
